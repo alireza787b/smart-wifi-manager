@@ -163,6 +163,27 @@ sudo ./install.sh --install-dashboard-only \
   --dashboard-api-token-file /root/swm-api-token
 ```
 
+Headless password options:
+
+```bash
+printf '%s' "$SWM_DASHBOARD_PASSWORD" | sudo ./install.sh --install-dashboard-only \
+  --dashboard-listen 0.0.0.0:9080 \
+  --dashboard-auth-user operator \
+  --dashboard-auth-password-stdin
+```
+
+`--dashboard-auth-password PASSWORD` is available for constrained lab
+automation, but it is not recommended because command-line arguments can leak
+through shell history and process listings.
+
+Firewall:
+
+- The installer changes UFW only when `--dashboard-ufw-rule` or `--ufw-rule` is
+  supplied.
+- If UFW is active and the dashboard is remote, the flag allows the dashboard
+  TCP port.
+- Without the flag, run `sudo ufw allow 9080/tcp` yourself.
+
 Generate one and print it once:
 
 ```bash

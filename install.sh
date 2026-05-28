@@ -15,7 +15,9 @@ DASHBOARD_BINARY_PATH="$INSTALL_DIR/build/smart-wifi-manager-dashboard"
 DASHBOARD_SERVICE_FILE="/etc/systemd/system/smart-wifi-manager-dashboard.service"
 DASHBOARD_ENV_FILE="/etc/smart-wifi-manager/dashboard.env"
 DASHBOARD_AUTH_USER=""
+DASHBOARD_AUTH_PASSWORD=""
 DASHBOARD_AUTH_PASSWORD_FILE=""
+DASHBOARD_AUTH_PASSWORD_STDIN=false
 DASHBOARD_AUTH_HASH=""
 DASHBOARD_GENERATE_PASSWORD=false
 DASHBOARD_AUTH_PROMPT=false
@@ -25,6 +27,7 @@ DASHBOARD_API_TOKEN=""
 DASHBOARD_API_TOKEN_FILE=""
 DASHBOARD_GENERATE_API_TOKEN=false
 DASHBOARD_DISABLE_API_TOKEN=false
+DASHBOARD_UFW_RULE=false
 SERVICE_FILE="/etc/systemd/system/smart-wifi-manager.service"
 RELEASES_URL="https://github.com/alireza787b/smart-wifi-manager/releases"
 
@@ -47,8 +50,13 @@ Options:
   --dashboard-listen ADDR      Dashboard listen address (default: $DASHBOARD_LISTEN)
   --dashboard-version VERSION  Dashboard release version to download (default: $DASHBOARD_VERSION)
   --dashboard-auth-user USER   Browser login username for remote dashboard auth (default: admin when generated)
+  --dashboard-auth-password PASSWORD
+                               Read dashboard login password from this argument.
+                               Not recommended: shell history/process listings can expose it.
   --dashboard-auth-password-file PATH
                                Read dashboard login password from a root-readable file
+  --dashboard-auth-password-stdin
+                               Read dashboard login password from stdin for headless installs
   --dashboard-auth-hash HASH   Use an existing bcrypt password hash for dashboard login
   --dashboard-auth-prompt      Prompt twice for a dashboard login password
   --dashboard-generate-password
@@ -64,6 +72,8 @@ Options:
                                Generate a machine API bearer token and print it once
   --dashboard-disable-api-token
                                Remove the machine API bearer token from dashboard env
+  --dashboard-ufw-rule, --ufw-rule
+                               If UFW is active and dashboard is remote, allow the dashboard TCP port
   --skip-dashboard             Install core service only
   --install-dashboard-only     Build/install dashboard service only
   -h, --help                   Show this help text
@@ -86,7 +96,9 @@ while [[ $# -gt 0 ]]; do
         --dashboard-listen) DASHBOARD_LISTEN="$2"; shift 2 ;;
         --dashboard-version) DASHBOARD_VERSION="$2"; shift 2 ;;
         --dashboard-auth-user) DASHBOARD_AUTH_USER="$2"; shift 2 ;;
+        --dashboard-auth-password) DASHBOARD_AUTH_PASSWORD="$2"; shift 2 ;;
         --dashboard-auth-password-file) DASHBOARD_AUTH_PASSWORD_FILE="$2"; shift 2 ;;
+        --dashboard-auth-password-stdin) DASHBOARD_AUTH_PASSWORD_STDIN=true; shift ;;
         --dashboard-auth-hash) DASHBOARD_AUTH_HASH="$2"; shift 2 ;;
         --dashboard-auth-prompt) DASHBOARD_AUTH_PROMPT=true; shift ;;
         --dashboard-generate-password) DASHBOARD_GENERATE_PASSWORD=true; shift ;;
@@ -96,6 +108,7 @@ while [[ $# -gt 0 ]]; do
         --dashboard-api-token-file) DASHBOARD_API_TOKEN_FILE="$2"; shift 2 ;;
         --dashboard-generate-api-token) DASHBOARD_GENERATE_API_TOKEN=true; shift ;;
         --dashboard-disable-api-token) DASHBOARD_DISABLE_API_TOKEN=true; shift ;;
+        --dashboard-ufw-rule|--ufw-rule) DASHBOARD_UFW_RULE=true; shift ;;
         --skip-dashboard) SKIP_DASHBOARD=true; shift ;;
         --install-dashboard-only) INSTALL_DASHBOARD_ONLY=true; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -184,10 +197,10 @@ PY
 
 hash_dashboard_password() {
     local password="$1"
-    if ! "$DASHBOARD_BINARY_PATH" --help 2>&1 | grep -q -- '--hash-password'; then
-        log_warn "Installed dashboard binary does not support password hashing; rebuilding from local source." >&2
+    if ! dashboard_binary_can_hash "$DASHBOARD_BINARY_PATH"; then
+        log_warn "Installed dashboard binary cannot hash passwords on this host; rebuilding from local source." >&2
         build_dashboard_from_source >&2 || {
-            log_error "Cannot configure dashboard auth because the dashboard binary cannot hash passwords."
+            log_error "Cannot configure dashboard auth because the dashboard binary cannot hash passwords on this host."
             exit 1
         }
     fi
@@ -201,6 +214,14 @@ read_secret_file() {
         exit 1
     fi
     tr -d '\r\n' < "$file_path"
+}
+
+read_secret_stdin() {
+    if [[ -t 0 ]]; then
+        log_error "--dashboard-auth-password-stdin expects the password on stdin. Use --dashboard-auth-prompt for interactive setup."
+        exit 1
+    fi
+    tr -d '\r\n'
 }
 
 prompt_dashboard_password() {
@@ -222,6 +243,43 @@ prompt_dashboard_password() {
         exit 1
     fi
     printf '%s' "$password"
+}
+
+dashboard_listen_port() {
+    local listen_addr="$1"
+    local port="${listen_addr##*:}"
+    port="${port%\]}"
+    if [[ ! "$port" =~ ^[0-9]+$ ]]; then
+        log_error "Could not determine dashboard port from listen address: $listen_addr"
+        return 1
+    fi
+    printf '%s' "$port"
+}
+
+maybe_configure_dashboard_ufw() {
+    local port
+    if [[ "$DASHBOARD_UFW_RULE" != "true" ]]; then
+        return 0
+    fi
+    if dashboard_listen_is_loopback "$DASHBOARD_LISTEN"; then
+        log_info "Skipping UFW dashboard rule because the dashboard listens on loopback only."
+        return 0
+    fi
+    if ! command -v ufw >/dev/null 2>&1; then
+        log_warn "--dashboard-ufw-rule requested but ufw is not installed."
+        return 0
+    fi
+    if ! ufw status 2>/dev/null | grep -qi '^Status: active'; then
+        log_info "UFW is not active; no dashboard firewall rule was added."
+        return 0
+    fi
+    port="$(dashboard_listen_port "$DASHBOARD_LISTEN")" || return 1
+    if ufw allow "${port}/tcp" >/dev/null; then
+        log_success "UFW allows Smart Wi-Fi Manager dashboard TCP ${port}"
+        return 0
+    fi
+    log_error "Failed to add UFW rule for dashboard TCP ${port}"
+    return 1
 }
 
 write_dashboard_env_file() {
@@ -295,6 +353,14 @@ dashboard_arch_suffix() {
     esac
 }
 
+dashboard_binary_can_hash() {
+    local binary_path="$1"
+    local output
+    [[ -x "$binary_path" ]] || return 1
+    output="$(printf '%s' 'smart-wifi-manager-smoke-password' | "$binary_path" --hash-password 2>/dev/null || true)"
+    [[ "$output" =~ ^\$2[aby]\$ ]]
+}
+
 download_dashboard_binary() {
     local suffix download_url tmp_file header
 
@@ -325,9 +391,15 @@ download_dashboard_binary() {
         return 1
     fi
 
+    chmod +x "$tmp_file"
+    if ! dashboard_binary_can_hash "$tmp_file"; then
+        rm -f "$tmp_file"
+        log_warn "Downloaded dashboard asset cannot hash passwords on this host; falling back to local source build."
+        return 1
+    fi
+
     mkdir -p "$(dirname "$DASHBOARD_BINARY_PATH")"
     mv "$tmp_file" "$DASHBOARD_BINARY_PATH"
-    chmod +x "$DASHBOARD_BINARY_PATH"
     log_success "Dashboard binary downloaded to $DASHBOARD_BINARY_PATH"
 }
 
@@ -353,9 +425,13 @@ build_dashboard_from_source() {
     log_info "Building dashboard from local source..."
     (
         cd "$INSTALL_DIR/dashboard"
-        go build -o "$DASHBOARD_BINARY_PATH" ./cmd
+        env CGO_ENABLED=0 go build -o "$DASHBOARD_BINARY_PATH" ./cmd
     )
     chmod +x "$DASHBOARD_BINARY_PATH"
+    if ! dashboard_binary_can_hash "$DASHBOARD_BINARY_PATH"; then
+        log_error "Local dashboard build completed but password hashing failed."
+        return 1
+    fi
     log_success "Dashboard binary ready at $DASHBOARD_BINARY_PATH"
 }
 
@@ -385,6 +461,7 @@ install_dashboard_service() {
     systemctl daemon-reload
     systemctl enable smart-wifi-manager-dashboard.service >/dev/null 2>&1
     systemctl restart smart-wifi-manager-dashboard.service
+    maybe_configure_dashboard_ufw
     log_success "smart-wifi-manager-dashboard.service installed and restarted"
 }
 
@@ -406,7 +483,9 @@ install_dashboard_auth_env() {
 
     if [[ "$DASHBOARD_OPEN_LAB_MODE" == "true" ]] && {
         [[ -n "$DASHBOARD_AUTH_USER" ]] ||
+            [[ -n "$DASHBOARD_AUTH_PASSWORD" ]] ||
             [[ -n "$DASHBOARD_AUTH_PASSWORD_FILE" ]] ||
+            [[ "$DASHBOARD_AUTH_PASSWORD_STDIN" == "true" ]] ||
             [[ -n "$DASHBOARD_AUTH_HASH" ]] ||
             [[ "$DASHBOARD_GENERATE_PASSWORD" == "true" ]] ||
             [[ "$DASHBOARD_AUTH_PROMPT" == "true" ]] ||
@@ -465,6 +544,15 @@ install_dashboard_auth_env() {
         auth_hash="$(hash_dashboard_password "$password")" || exit 1
     fi
 
+    if [[ -z "$auth_hash" && "$DASHBOARD_AUTH_PASSWORD_STDIN" == "true" ]]; then
+        password="$(read_secret_stdin)"
+        if [[ -z "$password" ]]; then
+            log_error "Dashboard password from stdin is empty."
+            exit 1
+        fi
+        auth_hash="$(hash_dashboard_password "$password")" || exit 1
+    fi
+
     if [[ -z "$auth_hash" && -n "$DASHBOARD_AUTH_PASSWORD_FILE" ]]; then
         if [[ ! -r "$DASHBOARD_AUTH_PASSWORD_FILE" ]]; then
             log_error "Dashboard password file is not readable: $DASHBOARD_AUTH_PASSWORD_FILE"
@@ -473,6 +561,16 @@ install_dashboard_auth_env() {
         password="$(read_secret_file "$DASHBOARD_AUTH_PASSWORD_FILE")"
         if [[ -z "$password" ]]; then
             log_error "Dashboard password file is empty."
+            exit 1
+        fi
+        auth_hash="$(hash_dashboard_password "$password")" || exit 1
+    fi
+
+    if [[ -z "$auth_hash" && -n "$DASHBOARD_AUTH_PASSWORD" ]]; then
+        log_warn "--dashboard-auth-password exposes secrets through shell history/process listings. Prefer --dashboard-auth-password-file, --dashboard-auth-password-stdin, or --dashboard-auth-prompt."
+        password="$DASHBOARD_AUTH_PASSWORD"
+        if [[ -z "$password" ]]; then
+            log_error "Dashboard password argument is empty."
             exit 1
         fi
         auth_hash="$(hash_dashboard_password "$password")" || exit 1

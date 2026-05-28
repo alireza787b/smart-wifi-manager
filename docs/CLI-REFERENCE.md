@@ -15,7 +15,9 @@ Options:
 - `--dashboard-listen ADDR`
 - `--dashboard-version VERSION`
 - `--dashboard-auth-user USER`
+- `--dashboard-auth-password PASSWORD`
 - `--dashboard-auth-password-file PATH`
+- `--dashboard-auth-password-stdin`
 - `--dashboard-auth-hash HASH`
 - `--dashboard-auth-prompt`
 - `--dashboard-generate-password`
@@ -25,12 +27,15 @@ Options:
 - `--dashboard-api-token-file PATH`
 - `--dashboard-generate-api-token`
 - `--dashboard-disable-api-token`
+- `--dashboard-ufw-rule`, `--ufw-rule`
 - `--skip-dashboard`
 - `--install-dashboard-only`
 
 Dashboard install behavior:
 
 - tries the matching GitHub release asset first
+- smoke-tests the release asset's password-hash path on the target host before
+  using it for dashboard auth
 - falls back to local source build if the asset is unavailable
 - skips dashboard setup entirely when `--skip-dashboard` is used
 - binds to `127.0.0.1:9080` by default for local demos
@@ -39,6 +44,7 @@ Dashboard install behavior:
 - preserves existing browser auth and machine API token values in
   `/etc/smart-wifi-manager/dashboard.env` unless explicitly replaced or removed
 - requires `--dashboard-open-lab-mode` for remote no-login/no-token lab demos
+- opens UFW only when explicitly requested with `--dashboard-ufw-rule`
 
 ## `configure_smart_wifi_manager.sh`
 

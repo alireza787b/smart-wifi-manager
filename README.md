@@ -5,7 +5,7 @@
 ![Smart Wi-Fi Manager logo](assets/brand/smart-wifi-logo.svg)
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.1.13-blue.svg)](VERSION)
+[![Version](https://img.shields.io/badge/version-2.1.14-blue.svg)](VERSION)
 [![Linux](https://img.shields.io/badge/Linux-NetworkManager-36D399.svg)](https://networkmanager.dev/)
 [![Dashboard](https://img.shields.io/badge/dashboard-9080-20D6FF.svg)](docs/DASHBOARD.md)
 
@@ -125,6 +125,14 @@ For interactive setup or password rotation, use `--dashboard-auth-prompt`
 instead of putting a password on the command line. For MDS/Fleet Ops or other
 machine clients, also configure a bearer token with
 `--dashboard-generate-api-token` or `--dashboard-api-token-file`.
+
+For headless automation, use `--dashboard-auth-password-stdin` or
+`--dashboard-auth-password-file`. `--dashboard-auth-password PASSWORD` exists
+for constrained lab automation, but it is not recommended because shell history
+and process listings can expose it.
+
+If UFW is active, add `--dashboard-ufw-rule` to allow TCP `9080`
+automatically when the dashboard listens on a non-loopback address.
 
 An unauthenticated remote dashboard is still available for isolated lab demos:
 use `--dashboard-open-lab-mode`. Do not use that mode on a shared LAN, VPN, or
@@ -298,6 +306,7 @@ and less likely to be confused with unsaved form state.
 Documentation:
 
 - [Dashboard Guide](docs/DASHBOARD.md)
+- [Board Setup And Dashboard Auth](docs/BOARD_SETUP.md)
 - [CLI Reference](docs/CLI-REFERENCE.md)
 - [Troubleshooting](docs/TROUBLESHOOTING.md)
 
