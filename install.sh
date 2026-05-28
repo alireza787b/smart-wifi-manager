@@ -18,7 +18,13 @@ DASHBOARD_AUTH_USER=""
 DASHBOARD_AUTH_PASSWORD_FILE=""
 DASHBOARD_AUTH_HASH=""
 DASHBOARD_GENERATE_PASSWORD=false
+DASHBOARD_AUTH_PROMPT=false
 DASHBOARD_DISABLE_AUTH=false
+DASHBOARD_OPEN_LAB_MODE=false
+DASHBOARD_API_TOKEN=""
+DASHBOARD_API_TOKEN_FILE=""
+DASHBOARD_GENERATE_API_TOKEN=false
+DASHBOARD_DISABLE_API_TOKEN=false
 SERVICE_FILE="/etc/systemd/system/smart-wifi-manager.service"
 RELEASES_URL="https://github.com/alireza787b/smart-wifi-manager/releases"
 
@@ -44,9 +50,20 @@ Options:
   --dashboard-auth-password-file PATH
                                Read dashboard login password from a root-readable file
   --dashboard-auth-hash HASH   Use an existing bcrypt password hash for dashboard login
+  --dashboard-auth-prompt      Prompt twice for a dashboard login password
   --dashboard-generate-password
                                Generate a dashboard password and print it once
   --dashboard-disable-auth     Do not configure browser auth even for a remote dashboard
+  --dashboard-open-lab-mode    No browser login and no API token required for remote
+                               dashboard mutations. Use only on isolated lab networks.
+  --dashboard-api-token TOKEN  Configure machine API bearer token. Prefer file/generate
+                               options to avoid shell history.
+  --dashboard-api-token-file PATH
+                               Read machine API bearer token from a root-readable file
+  --dashboard-generate-api-token
+                               Generate a machine API bearer token and print it once
+  --dashboard-disable-api-token
+                               Remove the machine API bearer token from dashboard env
   --skip-dashboard             Install core service only
   --install-dashboard-only     Build/install dashboard service only
   -h, --help                   Show this help text
@@ -54,6 +71,8 @@ Options:
 Examples:
   sudo ./install.sh
   sudo ./install.sh --dashboard-listen 0.0.0.0:9080
+  sudo ./install.sh --dashboard-listen 0.0.0.0:9080 --dashboard-auth-user admin --dashboard-auth-prompt
+  sudo ./install.sh --dashboard-listen 0.0.0.0:9080 --dashboard-open-lab-mode
   sudo ./install.sh --skip-dashboard
 EOF
 }
@@ -69,8 +88,14 @@ while [[ $# -gt 0 ]]; do
         --dashboard-auth-user) DASHBOARD_AUTH_USER="$2"; shift 2 ;;
         --dashboard-auth-password-file) DASHBOARD_AUTH_PASSWORD_FILE="$2"; shift 2 ;;
         --dashboard-auth-hash) DASHBOARD_AUTH_HASH="$2"; shift 2 ;;
+        --dashboard-auth-prompt) DASHBOARD_AUTH_PROMPT=true; shift ;;
         --dashboard-generate-password) DASHBOARD_GENERATE_PASSWORD=true; shift ;;
         --dashboard-disable-auth) DASHBOARD_DISABLE_AUTH=true; shift ;;
+        --dashboard-open-lab-mode) DASHBOARD_OPEN_LAB_MODE=true; shift ;;
+        --dashboard-api-token) DASHBOARD_API_TOKEN="$2"; shift 2 ;;
+        --dashboard-api-token-file) DASHBOARD_API_TOKEN_FILE="$2"; shift 2 ;;
+        --dashboard-generate-api-token) DASHBOARD_GENERATE_API_TOKEN=true; shift ;;
+        --dashboard-disable-api-token) DASHBOARD_DISABLE_API_TOKEN=true; shift ;;
         --skip-dashboard) SKIP_DASHBOARD=true; shift ;;
         --install-dashboard-only) INSTALL_DASHBOARD_ONLY=true; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -124,7 +149,18 @@ dashboard_listen_is_loopback() {
 }
 
 dashboard_env_has_auth() {
-    [[ -f "$DASHBOARD_ENV_FILE" ]] && grep -q '^SMART_WIFI_MANAGER_DASHBOARD_PASSWORD_BCRYPT=' "$DASHBOARD_ENV_FILE"
+    [[ -f "$DASHBOARD_ENV_FILE" ]] &&
+        grep -q '^SMART_WIFI_MANAGER_DASHBOARD_USER=' "$DASHBOARD_ENV_FILE" &&
+        grep -q '^SMART_WIFI_MANAGER_DASHBOARD_PASSWORD_BCRYPT=' "$DASHBOARD_ENV_FILE"
+}
+
+dashboard_env_line() {
+    local name="$1"
+    [[ -f "$DASHBOARD_ENV_FILE" ]] && grep -m1 "^${name}=" "$DASHBOARD_ENV_FILE" || true
+}
+
+dashboard_env_has_api_token() {
+    [[ -f "$DASHBOARD_ENV_FILE" ]] && grep -q '^SMART_WIFI_MANAGER_API_TOKEN=' "$DASHBOARD_ENV_FILE"
 }
 
 env_quote() {
@@ -139,16 +175,110 @@ print("".join(secrets.choice(alphabet) for _ in range(24)))
 PY
 }
 
+generate_api_token() {
+    python3 - <<'PY'
+import secrets
+print(secrets.token_urlsafe(32))
+PY
+}
+
 hash_dashboard_password() {
     local password="$1"
     if ! "$DASHBOARD_BINARY_PATH" --help 2>&1 | grep -q -- '--hash-password'; then
-        log_warn "Installed dashboard binary does not support password hashing; rebuilding from local source."
-        build_dashboard_from_source || {
+        log_warn "Installed dashboard binary does not support password hashing; rebuilding from local source." >&2
+        build_dashboard_from_source >&2 || {
             log_error "Cannot configure dashboard auth because the dashboard binary cannot hash passwords."
             exit 1
         }
     fi
     printf '%s' "$password" | "$DASHBOARD_BINARY_PATH" --hash-password
+}
+
+read_secret_file() {
+    local file_path="$1"
+    if [[ ! -r "$file_path" ]]; then
+        log_error "Secret file is not readable: $file_path"
+        exit 1
+    fi
+    tr -d '\r\n' < "$file_path"
+}
+
+prompt_dashboard_password() {
+    local password confirm
+    if [[ ! -t 0 ]]; then
+        log_error "--dashboard-auth-prompt requires an interactive terminal. Use --dashboard-auth-password-file for headless installs."
+        exit 1
+    fi
+    read -r -s -p "Dashboard login password: " password
+    printf '\n' >&2
+    read -r -s -p "Confirm dashboard login password: " confirm
+    printf '\n' >&2
+    if [[ -z "$password" ]]; then
+        log_error "Dashboard login password cannot be empty."
+        exit 1
+    fi
+    if [[ "$password" != "$confirm" ]]; then
+        log_error "Dashboard login password confirmation did not match."
+        exit 1
+    fi
+    printf '%s' "$password"
+}
+
+write_dashboard_env_file() {
+    local auth_user="$1"
+    local auth_hash="$2"
+    local preserve_auth="$3"
+    local api_token="$4"
+    local preserve_api_token="$5"
+    local open_lab="$6"
+    local tmp_file settings line
+
+    tmp_file="$(mktemp /tmp/smart-wifi-manager-dashboard-env.XXXXXX)"
+    settings=false
+
+    {
+        echo "# Smart Wi-Fi Manager dashboard environment"
+        echo "# Generated by install.sh. Store only password hashes and bearer tokens here."
+        if [[ "$open_lab" == "true" ]]; then
+            echo "# Open lab mode: no browser login and no API token required for remote mutations."
+            echo "# Use only on isolated lab networks."
+            echo "SMART_WIFI_MANAGER_ALLOW_UNAUTHENTICATED_MUTATIONS='true'"
+            settings=true
+        fi
+        if [[ "$preserve_auth" == "true" ]]; then
+            line="$(dashboard_env_line SMART_WIFI_MANAGER_DASHBOARD_USER)"
+            [[ -n "$line" ]] && echo "$line" && settings=true
+            line="$(dashboard_env_line SMART_WIFI_MANAGER_DASHBOARD_PASSWORD_BCRYPT)"
+            [[ -n "$line" ]] && echo "$line" && settings=true
+        elif [[ -n "$auth_hash" ]]; then
+            printf 'SMART_WIFI_MANAGER_DASHBOARD_USER='
+            env_quote "$auth_user"
+            printf '\nSMART_WIFI_MANAGER_DASHBOARD_PASSWORD_BCRYPT='
+            env_quote "$auth_hash"
+            printf '\n'
+            settings=true
+        fi
+        if [[ "$preserve_api_token" == "true" ]]; then
+            line="$(dashboard_env_line SMART_WIFI_MANAGER_API_TOKEN)"
+            [[ -n "$line" ]] && echo "$line" && settings=true
+        elif [[ -n "$api_token" ]]; then
+            printf 'SMART_WIFI_MANAGER_API_TOKEN='
+            env_quote "$api_token"
+            printf '\n'
+            settings=true
+        fi
+    } > "$tmp_file"
+
+    if [[ "$settings" != "true" ]]; then
+        rm -f "$tmp_file" "$DASHBOARD_ENV_FILE"
+        log_info "Dashboard environment file removed; no dashboard auth or API token is configured."
+        return 0
+    fi
+
+    mkdir -p "$(dirname "$DASHBOARD_ENV_FILE")"
+    mv "$tmp_file" "$DASHBOARD_ENV_FILE"
+    chmod 600 "$DASHBOARD_ENV_FILE"
+    log_success "Dashboard environment configured in $DASHBOARD_ENV_FILE"
 }
 
 dashboard_arch_suffix() {
@@ -259,19 +389,80 @@ install_dashboard_service() {
 }
 
 install_dashboard_auth_env() {
-    local auth_user auth_hash password should_generate remote_dashboard
+    local auth_user auth_hash password should_generate remote_dashboard api_token preserve_auth preserve_api_token generated_password generated_api_token
     auth_user="${DASHBOARD_AUTH_USER:-admin}"
     auth_hash="$DASHBOARD_AUTH_HASH"
     password=""
     should_generate="$DASHBOARD_GENERATE_PASSWORD"
     remote_dashboard=false
+    api_token="$DASHBOARD_API_TOKEN"
+    preserve_auth=false
+    preserve_api_token=true
+    generated_password=false
+    generated_api_token=""
     if ! dashboard_listen_is_loopback "$DASHBOARD_LISTEN"; then
         remote_dashboard=true
     fi
 
-    if [[ "$DASHBOARD_DISABLE_AUTH" == "true" ]]; then
-        log_warn "Dashboard browser auth explicitly disabled. Use only on an isolated trusted network."
+    if [[ "$DASHBOARD_OPEN_LAB_MODE" == "true" ]] && {
+        [[ -n "$DASHBOARD_AUTH_USER" ]] ||
+            [[ -n "$DASHBOARD_AUTH_PASSWORD_FILE" ]] ||
+            [[ -n "$DASHBOARD_AUTH_HASH" ]] ||
+            [[ "$DASHBOARD_GENERATE_PASSWORD" == "true" ]] ||
+            [[ "$DASHBOARD_AUTH_PROMPT" == "true" ]] ||
+            [[ -n "$DASHBOARD_API_TOKEN" ]] ||
+            [[ -n "$DASHBOARD_API_TOKEN_FILE" ]] ||
+            [[ "$DASHBOARD_GENERATE_API_TOKEN" == "true" ]]
+    }; then
+        log_error "--dashboard-open-lab-mode cannot be combined with dashboard auth or API token options."
+        exit 1
+    fi
+    if [[ "$DASHBOARD_OPEN_LAB_MODE" == "true" ]] && {
+        dashboard_env_has_auth || dashboard_env_has_api_token
+    }; then
+        log_error "--dashboard-open-lab-mode would remove existing dashboard auth/API token. Re-run first with --dashboard-disable-auth --dashboard-disable-api-token if this is an intentional isolated lab downgrade."
+        exit 1
+    fi
+
+    if [[ "$DASHBOARD_DISABLE_API_TOKEN" == "true" ]]; then
+        preserve_api_token=false
+        api_token=""
+    elif [[ -n "$DASHBOARD_API_TOKEN_FILE" ]]; then
+        api_token="$(read_secret_file "$DASHBOARD_API_TOKEN_FILE")"
+        if [[ -z "$api_token" ]]; then
+            log_error "Dashboard API token file is empty."
+            exit 1
+        fi
+        preserve_api_token=false
+    elif [[ "$DASHBOARD_GENERATE_API_TOKEN" == "true" ]]; then
+        api_token="$(generate_api_token)"
+        generated_api_token="$api_token"
+        preserve_api_token=false
+    elif [[ -n "$DASHBOARD_API_TOKEN" ]]; then
+        preserve_api_token=false
+    fi
+
+    if [[ "$DASHBOARD_OPEN_LAB_MODE" == "true" ]]; then
+        write_dashboard_env_file "" "" false "" false true
+        log_warn "Dashboard open lab mode enabled. Remote browser users can mutate Wi-Fi profiles without login or API token."
         return 0
+    fi
+
+    if [[ "$DASHBOARD_DISABLE_AUTH" == "true" ]]; then
+        write_dashboard_env_file "" "" false "$api_token" "$preserve_api_token" false
+        log_warn "Dashboard browser auth explicitly disabled. Use only on an isolated trusted network."
+        if [[ -n "$generated_api_token" ]]; then
+            echo
+            echo "Dashboard generated machine API token: $generated_api_token"
+            echo "Store this token now; it is not recoverable from $DASHBOARD_ENV_FILE."
+            echo
+        fi
+        return 0
+    fi
+
+    if [[ -z "$auth_hash" && "$DASHBOARD_AUTH_PROMPT" == "true" ]]; then
+        password="$(prompt_dashboard_password)"
+        auth_hash="$(hash_dashboard_password "$password")" || exit 1
     fi
 
     if [[ -z "$auth_hash" && -n "$DASHBOARD_AUTH_PASSWORD_FILE" ]]; then
@@ -279,12 +470,12 @@ install_dashboard_auth_env() {
             log_error "Dashboard password file is not readable: $DASHBOARD_AUTH_PASSWORD_FILE"
             exit 1
         fi
-        password="$(tr -d '\r\n' < "$DASHBOARD_AUTH_PASSWORD_FILE")"
+        password="$(read_secret_file "$DASHBOARD_AUTH_PASSWORD_FILE")"
         if [[ -z "$password" ]]; then
             log_error "Dashboard password file is empty."
             exit 1
         fi
-        auth_hash="$(hash_dashboard_password "$password")"
+        auth_hash="$(hash_dashboard_password "$password")" || exit 1
     fi
 
     if [[ -z "$auth_hash" && "$should_generate" != "true" && "$remote_dashboard" == "true" && ! dashboard_env_has_auth ]]; then
@@ -293,41 +484,38 @@ install_dashboard_auth_env() {
 
     if [[ -z "$auth_hash" && "$should_generate" == "true" ]]; then
         password="$(generate_dashboard_password)"
-        auth_hash="$(hash_dashboard_password "$password")"
+        generated_password=true
+        auth_hash="$(hash_dashboard_password "$password")" || exit 1
     fi
 
     if [[ -z "$auth_hash" ]]; then
         if dashboard_env_has_auth; then
             log_info "Dashboard browser auth already configured in $DASHBOARD_ENV_FILE"
+            preserve_auth=true
         elif [[ "$remote_dashboard" == "true" ]]; then
             log_warn "Remote dashboard has no browser auth configured. Re-run with --dashboard-generate-password or --dashboard-auth-password-file."
         else
             log_info "Dashboard browser auth not configured for local-only listen address."
         fi
-        return 0
     fi
 
-    mkdir -p "$(dirname "$DASHBOARD_ENV_FILE")"
-    {
-        echo "# Smart Wi-Fi Manager dashboard browser auth"
-        echo "# Generated by install.sh. Store only password hashes here."
-        printf 'SMART_WIFI_MANAGER_DASHBOARD_USER='
-        env_quote "$auth_user"
-        printf '\nSMART_WIFI_MANAGER_DASHBOARD_PASSWORD_BCRYPT='
-        env_quote "$auth_hash"
-        printf '\n'
-    } > "$DASHBOARD_ENV_FILE"
-    chmod 600 "$DASHBOARD_ENV_FILE"
-    log_success "Dashboard browser auth configured in $DASHBOARD_ENV_FILE"
+    write_dashboard_env_file "$auth_user" "$auth_hash" "$preserve_auth" "$api_token" "$preserve_api_token" false
 
-    if [[ -n "$password" ]]; then
+    if [[ "$generated_password" == "true" ]]; then
         echo
         echo "Dashboard login username: $auth_user"
         echo "Dashboard generated password: $password"
         echo "Store this password now; it is not recoverable from $DASHBOARD_ENV_FILE."
         echo
-    else
+    elif [[ -n "$auth_hash" || "$preserve_auth" == "true" ]]; then
         log_info "Dashboard login username: $auth_user"
+    fi
+
+    if [[ -n "$generated_api_token" ]]; then
+        echo
+        echo "Dashboard generated machine API token: $generated_api_token"
+        echo "Store this token now; it is not recoverable from $DASHBOARD_ENV_FILE."
+        echo
     fi
 }
 

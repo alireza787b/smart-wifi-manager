@@ -5,7 +5,7 @@
 ![Smart Wi-Fi Manager logo](assets/brand/smart-wifi-logo.svg)
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.1.12-blue.svg)](VERSION)
+[![Version](https://img.shields.io/badge/version-2.1.13-blue.svg)](VERSION)
 [![Linux](https://img.shields.io/badge/Linux-NetworkManager-36D399.svg)](https://networkmanager.dev/)
 [![Dashboard](https://img.shields.io/badge/dashboard-9080-20D6FF.svg)](docs/DASHBOARD.md)
 
@@ -120,6 +120,15 @@ sudo ./install.sh \
   --dashboard-auth-user operator \
   --dashboard-auth-password-file /root/swm-dashboard-password
 ```
+
+For interactive setup or password rotation, use `--dashboard-auth-prompt`
+instead of putting a password on the command line. For MDS/Fleet Ops or other
+machine clients, also configure a bearer token with
+`--dashboard-generate-api-token` or `--dashboard-api-token-file`.
+
+An unauthenticated remote dashboard is still available for isolated lab demos:
+use `--dashboard-open-lab-mode`. Do not use that mode on a shared LAN, VPN, or
+field network.
 
 Do not expose the dashboard to a public network without VPN, firewall, reverse
 proxy, and dashboard browser auth.

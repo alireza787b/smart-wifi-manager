@@ -486,7 +486,12 @@
     }
 
     async function fetchJSON(path, options = {}) {
-      const response = await fetch(path, options);
+      const requestOptions = { ...options, headers: { ...(options.headers || {}) } };
+      const method = String(requestOptions.method || "GET").toUpperCase();
+      if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+        requestOptions.headers["X-Sidecar-CSRF"] = "1";
+      }
+      const response = await fetch(path, requestOptions);
       if (!response.ok) {
         const text = await response.text();
         throw new Error(text || response.statusText);

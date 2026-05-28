@@ -35,9 +35,11 @@ type Server struct {
 }
 
 const (
-	dashboardTokenEnv        = "SMART_WIFI_MANAGER_API_TOKEN"
-	dashboardAuthUserEnv     = "SMART_WIFI_MANAGER_DASHBOARD_USER"
-	dashboardAuthPasswordEnv = "SMART_WIFI_MANAGER_DASHBOARD_PASSWORD_BCRYPT"
+	dashboardTokenEnv         = "SMART_WIFI_MANAGER_API_TOKEN"
+	dashboardAuthUserEnv      = "SMART_WIFI_MANAGER_DASHBOARD_USER"
+	dashboardAuthPasswordEnv  = "SMART_WIFI_MANAGER_DASHBOARD_PASSWORD_BCRYPT"
+	dashboardOpenMutationsEnv = "SMART_WIFI_MANAGER_ALLOW_UNAUTHENTICATED_MUTATIONS"
+	dashboardCSRFHeader       = "X-Sidecar-CSRF"
 )
 
 var (
@@ -125,6 +127,17 @@ func mutationBearerTokenAllowed(r *http.Request) bool {
 	return supplied != "" && subtle.ConstantTimeCompare([]byte(supplied), []byte(expected)) == 1
 }
 
+func envFlagEnabled(name string) bool {
+	value := strings.TrimSpace(strings.ToLower(os.Getenv(name)))
+	return value == "1" || value == "true" || value == "yes" || value == "on"
+}
+
+func dashboardOpenMutationsAllowed() bool {
+	return envFlagEnabled(dashboardOpenMutationsEnv) &&
+		!dashboardAuthConfigured() &&
+		strings.TrimSpace(os.Getenv(dashboardTokenEnv)) == ""
+}
+
 func dashboardAuthConfigured() bool {
 	return strings.TrimSpace(os.Getenv(dashboardAuthUserEnv)) != "" &&
 		strings.TrimSpace(os.Getenv(dashboardAuthPasswordEnv)) != ""
@@ -146,6 +159,16 @@ func dashboardBasicAuthAllowed(r *http.Request) bool {
 	return bcrypt.CompareHashAndPassword([]byte(expectedHash), []byte(password)) == nil
 }
 
+func dashboardBrowserMutationAllowed(r *http.Request) bool {
+	if !dashboardBasicAuthAllowed(r) {
+		return false
+	}
+	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+		return true
+	}
+	return strings.TrimSpace(r.Header.Get(dashboardCSRFHeader)) != ""
+}
+
 func withDashboardAuth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !dashboardAuthConfigured() || isLoopbackRemote(r.RemoteAddr) || mutationBearerTokenAllowed(r) || dashboardBasicAuthAllowed(r) {
@@ -158,7 +181,17 @@ func withDashboardAuth(h http.Handler) http.Handler {
 }
 
 func requireMutationAccess(w http.ResponseWriter, r *http.Request) bool {
-	if isLoopbackRemote(r.RemoteAddr) || mutationBearerTokenAllowed(r) || dashboardBasicAuthAllowed(r) {
+	if isLoopbackRemote(r.RemoteAddr) || mutationBearerTokenAllowed(r) {
+		return true
+	}
+	if dashboardBasicAuthAllowed(r) {
+		if dashboardBrowserMutationAllowed(r) {
+			return true
+		}
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": dashboardCSRFHeader + " is required for browser mutating requests"})
+		return false
+	}
+	if !dashboardAuthConfigured() && dashboardOpenMutationsAllowed() {
 		return true
 	}
 	if strings.TrimSpace(os.Getenv(dashboardTokenEnv)) != "" {

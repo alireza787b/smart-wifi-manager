@@ -221,6 +221,47 @@ func TestProfileImportAllowsRemoteWithToken(t *testing.T) {
 	}
 }
 
+func TestProfileImportAllowsExplicitOpenLabMode(t *testing.T) {
+	t.Setenv(dashboardOpenMutationsEnv, "true")
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(configPath, []byte(`{"version":1,"mode":"manage","profiles":[{"id":"local","ssid":"LocalEmergency","priority":10}]}`), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	server := NewServer(Options{ConfigPath: configPath, ControlDir: filepath.Join(dir, "control")})
+	body := []byte(`{"mode":"fleet-merge","dry_run":true,"baseline":{"version":1,"mode":"manage","profiles":[{"id":"fleet","ssid":"Fleet","priority":100}]}}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/profiles/import", bytes.NewReader(body))
+	req.RemoteAddr = "10.0.0.2:12345"
+	rec := httptest.NewRecorder()
+
+	server.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected explicit open lab mode to allow remote mutation, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestProfileImportOpenLabModeDoesNotBypassToken(t *testing.T) {
+	t.Setenv(dashboardOpenMutationsEnv, "true")
+	t.Setenv(dashboardTokenEnv, "token-123")
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(configPath, []byte(`{"version":1,"mode":"manage","profiles":[{"id":"local","ssid":"LocalEmergency","priority":10}]}`), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	server := NewServer(Options{ConfigPath: configPath, ControlDir: filepath.Join(dir, "control")})
+	body := []byte(`{"mode":"fleet-merge","dry_run":true,"baseline":{"version":1,"mode":"manage","profiles":[{"id":"fleet","ssid":"Fleet","priority":100}]}}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/profiles/import", bytes.NewReader(body))
+	req.RemoteAddr = "10.0.0.2:12345"
+	rec := httptest.NewRecorder()
+
+	server.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected token to override open lab mode, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestRemoteDashboardRequiresBasicAuthWhenConfigured(t *testing.T) {
 	hash, err := bcrypt.GenerateFromPassword([]byte("field-pass"), bcrypt.MinCost)
 	if err != nil {
@@ -240,6 +281,26 @@ func TestRemoteDashboardRequiresBasicAuthWhenConfigured(t *testing.T) {
 	}
 	if rec.Header().Get("WWW-Authenticate") == "" {
 		t.Fatalf("expected basic auth challenge")
+	}
+}
+
+func TestDashboardAuthTakesPrecedenceOverOpenLabMode(t *testing.T) {
+	hash, err := bcrypt.GenerateFromPassword([]byte("field-pass"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+	t.Setenv(dashboardAuthUserEnv, "operator")
+	t.Setenv(dashboardAuthPasswordEnv, string(hash))
+	t.Setenv(dashboardOpenMutationsEnv, "true")
+	server := NewServer(Options{})
+	req := httptest.NewRequest(http.MethodGet, "/api/meta", nil)
+	req.RemoteAddr = "10.0.0.2:12345"
+	rec := httptest.NewRecorder()
+
+	server.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected dashboard auth to remain required, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -270,11 +331,39 @@ func TestRemoteDashboardBasicAuthAllowsReadAndMutation(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPut, "/api/config", bytes.NewReader(body))
 	req.RemoteAddr = "10.0.0.2:12345"
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(dashboardCSRFHeader, "1")
 	req.SetBasicAuth("operator", "field-pass")
 	rec = httptest.NewRecorder()
 	server.Router().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected authenticated mutation 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRemoteDashboardBasicAuthMutationRequiresCSRFHeader(t *testing.T) {
+	hash, err := bcrypt.GenerateFromPassword([]byte("field-pass"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+	t.Setenv(dashboardAuthUserEnv, "operator")
+	t.Setenv(dashboardAuthPasswordEnv, string(hash))
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(configPath, []byte(`{"version":1,"mode":"manage","profiles":[{"id":"local","ssid":"LocalEmergency","priority":10}]}`), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	server := NewServer(Options{ConfigPath: configPath, ControlDir: filepath.Join(dir, "control")})
+	body := []byte(`{"version":1,"mode":"manage","profiles":[{"id":"local","ssid":"LocalEmergency","priority":20}]}`)
+	req := httptest.NewRequest(http.MethodPut, "/api/config", bytes.NewReader(body))
+	req.RemoteAddr = "10.0.0.2:12345"
+	req.Header.Set("Content-Type", "application/json")
+	req.SetBasicAuth("operator", "field-pass")
+	rec := httptest.NewRecorder()
+
+	server.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected missing CSRF header to be forbidden, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

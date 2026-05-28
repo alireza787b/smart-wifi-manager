@@ -126,6 +126,67 @@ The import API and dashboard support two modes:
 Use `replace` carefully on remote systems. If the imported bundle removes the
 currently working management network, the host may become harder to reach.
 
+## Security And Auth Modes
+
+| Mode | How to configure | Intended use |
+|------|------------------|--------------|
+| Local-only | default `127.0.0.1:9080` | Local demo, SSH tunnel, or node-local proxy |
+| Remote browser login | `--dashboard-listen 0.0.0.0:9080 --dashboard-auth-prompt` | Field/VPN use by named operators |
+| Remote machine API | `--dashboard-generate-api-token` or `--dashboard-api-token-file PATH` | MDS Fleet Ops, automation, or curl clients |
+| Open lab | `--dashboard-open-lab-mode` | Isolated lab networks only |
+| No dashboard | `--skip-dashboard` | Terminal-only or hardened hosts |
+
+For browser users, the dashboard uses HTTP Basic Auth and stores only a bcrypt
+password hash in `/etc/smart-wifi-manager/dashboard.env`. For machine clients,
+use `SMART_WIFI_MANAGER_API_TOKEN` with `Authorization: Bearer ...` or
+`X-SWM-Profile-Token`. The installer preserves existing browser auth and API
+token values unless a replacement/removal flag is supplied.
+
+Open lab mode intentionally disables browser login and bearer-token enforcement
+for remote mutations. It is ignored by runtime if dashboard auth or an API token
+is also configured, and should never be used on shared field networks.
+
+Rotate or recover the browser password:
+
+```bash
+sudo ./install.sh --install-dashboard-only \
+  --dashboard-listen 0.0.0.0:9080 \
+  --dashboard-auth-user operator \
+  --dashboard-auth-prompt
+```
+
+Configure a machine API token without putting it in shell history:
+
+```bash
+sudo ./install.sh --install-dashboard-only \
+  --dashboard-listen 0.0.0.0:9080 \
+  --dashboard-api-token-file /root/swm-api-token
+```
+
+Generate one and print it once:
+
+```bash
+sudo ./install.sh --install-dashboard-only \
+  --dashboard-listen 0.0.0.0:9080 \
+  --dashboard-generate-api-token
+```
+
+Debug API calls:
+
+```bash
+curl -u operator http://node.example:9080/api/meta
+curl -u operator -H 'X-Sidecar-CSRF: 1' \
+  -H 'Content-Type: application/json' \
+  -X POST http://node.example:9080/api/actions/scan
+curl -H "Authorization: Bearer $SMART_WIFI_MANAGER_API_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -X POST http://node.example:9080/api/v1/profiles/validate \
+  --data @fleet-wifi.json
+```
+
+The Smart Wi-Fi Manager dashboard is a Go static/API server, not FastAPI. The
+GCS FastAPI/OpenAPI docs are separate from this sidecar dashboard.
+
 ## API Endpoints
 
 | Endpoint | Method | Purpose |
@@ -141,16 +202,10 @@ currently working management network, the host may become harder to reach.
 
 Fleet profile-control API:
 
-Remote mutating requests require `SMART_WIFI_MANAGER_API_TOKEN` and must send
-the value with `Authorization: Bearer ...` or `X-SWM-Profile-Token`. Loopback
-requests remain usable for local standalone operation when no token is set.
-For human browser access, configure dashboard Basic Auth with
-`SMART_WIFI_MANAGER_DASHBOARD_USER` and
-`SMART_WIFI_MANAGER_DASHBOARD_PASSWORD_BCRYPT`. The installer generates these
-automatically when `--dashboard-listen` is non-loopback and no dashboard auth
-exists yet. A browser user authenticated with those credentials can use the
-dashboard save/delete/scan controls; machine clients should continue using the
-bearer token.
+Loopback requests remain usable for local standalone operation. Remote browser
+mutations require dashboard Basic Auth plus `X-Sidecar-CSRF`, which the bundled
+dashboard JavaScript adds automatically. Remote machine mutations should use the
+bearer token instead.
 
 | Endpoint | Method | Purpose |
 |----------|--------|---------|

@@ -13,10 +13,28 @@ when the surrounding network is trusted.
   `SMART_WIFI_MANAGER_DASHBOARD_USER` and
   `SMART_WIFI_MANAGER_DASHBOARD_PASSWORD_BCRYPT` are configured. The installer
   stores only the bcrypt password hash in `/etc/smart-wifi-manager/dashboard.env`.
+- Browser-authenticated mutating requests must come from the dashboard JavaScript
+  and include `X-Sidecar-CSRF`; bearer-token machine clients are exempt.
 - Remote machine mutations use `SMART_WIFI_MANAGER_API_TOKEN` with
   `Authorization: Bearer ...` or `X-SWM-Profile-Token`.
+- `SMART_WIFI_MANAGER_ALLOW_UNAUTHENTICATED_MUTATIONS=true` is an explicit
+  open-lab override and is ignored when dashboard auth or an API token is also
+  configured.
 - Logs and APIs should expose password state such as `stored` or `missing`, not
   raw passwords.
+
+## Credential Operations
+
+- Set or rotate the browser password with `sudo ./install.sh
+  --install-dashboard-only --dashboard-auth-user USER --dashboard-auth-prompt`.
+- Headless installs should use `--dashboard-auth-password-file PATH` with a
+  root-readable file, not a command-line password.
+- If an operator is locked out, SSH to the node, rerun the installer with a new
+  password, or use `--dashboard-disable-auth` only on an isolated trusted
+  network.
+- Set or rotate the machine API token with `--dashboard-generate-api-token` or
+  `--dashboard-api-token-file PATH`; store the resulting token in the fleet
+  orchestrator secret store, not in git.
 
 ## Deferred Hardening
 
@@ -24,6 +42,5 @@ Future work should add:
 
 - CIDR allowlists for GCS, NetBird, admin LAN, and field laptop subnets
 - Caddy/reverse-proxy guidance for serving Smart Wi-Fi Manager beside MDS
-- SSH/CLI recovery steps if auth configuration locks out an operator
 
 Report security issues privately to `p30planets@gmail.com`.
