@@ -144,6 +144,13 @@ Fleet profile-control API:
 Remote mutating requests require `SMART_WIFI_MANAGER_API_TOKEN` and must send
 the value with `Authorization: Bearer ...` or `X-SWM-Profile-Token`. Loopback
 requests remain usable for local standalone operation when no token is set.
+For human browser access, configure dashboard Basic Auth with
+`SMART_WIFI_MANAGER_DASHBOARD_USER` and
+`SMART_WIFI_MANAGER_DASHBOARD_PASSWORD_BCRYPT`. The installer generates these
+automatically when `--dashboard-listen` is non-loopback and no dashboard auth
+exists yet. A browser user authenticated with those credentials can use the
+dashboard save/delete/scan controls; machine clients should continue using the
+bearer token.
 
 | Endpoint | Method | Purpose |
 |----------|--------|---------|

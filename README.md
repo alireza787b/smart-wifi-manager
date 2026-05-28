@@ -5,7 +5,7 @@
 ![Smart Wi-Fi Manager logo](assets/brand/smart-wifi-logo.svg)
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.1.11-blue.svg)](VERSION)
+[![Version](https://img.shields.io/badge/version-2.1.12-blue.svg)](VERSION)
 [![Linux](https://img.shields.io/badge/Linux-NetworkManager-36D399.svg)](https://networkmanager.dev/)
 [![Dashboard](https://img.shields.io/badge/dashboard-9080-20D6FF.svg)](docs/DASHBOARD.md)
 
@@ -107,8 +107,22 @@ Expose the dashboard on the LAN or VPN only if you actually want remote access:
 sudo ./install.sh --dashboard-listen 0.0.0.0:9080
 ```
 
+When the dashboard is exposed on a non-loopback address and no dashboard auth is
+already configured, the installer generates browser login credentials, stores
+only a bcrypt password hash in `/etc/smart-wifi-manager/dashboard.env`, and
+prints the generated password once. The default generated username is `admin`.
+
+You can provide a specific operator password through a root-readable file:
+
+```bash
+sudo ./install.sh \
+  --dashboard-listen 0.0.0.0:9080 \
+  --dashboard-auth-user operator \
+  --dashboard-auth-password-file /root/swm-dashboard-password
+```
+
 Do not expose the dashboard to a public network without VPN, firewall, reverse
-proxy, or future sidecar auth hardening.
+proxy, and dashboard browser auth.
 
 ### 3. Configure
 

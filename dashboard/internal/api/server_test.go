@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 func serveLocal(server *Server, rec *httptest.ResponseRecorder, req *http.Request) {
@@ -216,6 +218,63 @@ func TestProfileImportAllowsRemoteWithToken(t *testing.T) {
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRemoteDashboardRequiresBasicAuthWhenConfigured(t *testing.T) {
+	hash, err := bcrypt.GenerateFromPassword([]byte("field-pass"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+	t.Setenv(dashboardAuthUserEnv, "operator")
+	t.Setenv(dashboardAuthPasswordEnv, string(hash))
+	server := NewServer(Options{})
+	req := httptest.NewRequest(http.MethodGet, "/api/meta", nil)
+	req.RemoteAddr = "10.0.0.2:12345"
+	rec := httptest.NewRecorder()
+
+	server.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("WWW-Authenticate") == "" {
+		t.Fatalf("expected basic auth challenge")
+	}
+}
+
+func TestRemoteDashboardBasicAuthAllowsReadAndMutation(t *testing.T) {
+	hash, err := bcrypt.GenerateFromPassword([]byte("field-pass"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+	t.Setenv(dashboardAuthUserEnv, "operator")
+	t.Setenv(dashboardAuthPasswordEnv, string(hash))
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(configPath, []byte(`{"version":1,"mode":"manage","profiles":[{"id":"local","ssid":"LocalEmergency","priority":10}]}`), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	server := NewServer(Options{ConfigPath: configPath, ControlDir: filepath.Join(dir, "control")})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/meta", nil)
+	req.RemoteAddr = "10.0.0.2:12345"
+	req.SetBasicAuth("operator", "field-pass")
+	rec := httptest.NewRecorder()
+	server.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected authenticated read 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	body := []byte(`{"version":1,"mode":"manage","profiles":[{"id":"local","ssid":"LocalEmergency","priority":20}]}`)
+	req = httptest.NewRequest(http.MethodPut, "/api/config", bytes.NewReader(body))
+	req.RemoteAddr = "10.0.0.2:12345"
+	req.Header.Set("Content-Type", "application/json")
+	req.SetBasicAuth("operator", "field-pass")
+	rec = httptest.NewRecorder()
+	server.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected authenticated mutation 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

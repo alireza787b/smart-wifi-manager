@@ -17,6 +17,7 @@ import (
 	"github.com/alireza787b/smart-wifi-manager/dashboard/internal/config"
 	"github.com/alireza787b/smart-wifi-manager/dashboard/internal/platform"
 	"github.com/alireza787b/smart-wifi-manager/dashboard/web"
+	"golang.org/x/crypto/bcrypt"
 )
 
 type Options struct {
@@ -33,7 +34,11 @@ type Server struct {
 	plans   map[string]map[string]any
 }
 
-const dashboardTokenEnv = "SMART_WIFI_MANAGER_API_TOKEN"
+const (
+	dashboardTokenEnv        = "SMART_WIFI_MANAGER_API_TOKEN"
+	dashboardAuthUserEnv     = "SMART_WIFI_MANAGER_DASHBOARD_USER"
+	dashboardAuthPasswordEnv = "SMART_WIFI_MANAGER_DASHBOARD_PASSWORD_BCRYPT"
+)
 
 var (
 	logSecretSingleQuotedArg = regexp.MustCompile(`(?i)\b(802-11-wireless-security\.psk|password|passphrase|psk|secret|token)\b(\s+)'[^']*'`)
@@ -63,7 +68,7 @@ func (s *Server) Router() http.Handler {
 	mux.HandleFunc("/api/v1/profiles/import", s.handleProfileImport)
 	mux.HandleFunc("/api/v1/profiles/apply", s.handleProfileApply)
 	mux.HandleFunc("/api/v1/profiles/promote-reference-draft", s.handleProfilePromoteDraft)
-	return mux
+	return withDashboardAuth(mux)
 }
 
 func writeJSON(w http.ResponseWriter, code int, payload any) {
@@ -107,13 +112,9 @@ func isLoopbackRemote(remoteAddr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-func requireMutationAccess(w http.ResponseWriter, r *http.Request) bool {
+func mutationBearerTokenAllowed(r *http.Request) bool {
 	expected := strings.TrimSpace(os.Getenv(dashboardTokenEnv))
 	if expected == "" {
-		if isLoopbackRemote(r.RemoteAddr) {
-			return true
-		}
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": dashboardTokenEnv + " is required for remote mutating requests"})
 		return false
 	}
 	supplied := strings.TrimSpace(r.Header.Get("X-SWM-Profile-Token"))
@@ -121,11 +122,56 @@ func requireMutationAccess(w http.ResponseWriter, r *http.Request) bool {
 	if supplied == "" && strings.HasPrefix(strings.ToLower(auth), "bearer ") {
 		supplied = strings.TrimSpace(auth[7:])
 	}
-	if supplied == "" || subtle.ConstantTimeCompare([]byte(supplied), []byte(expected)) != 1 {
+	return supplied != "" && subtle.ConstantTimeCompare([]byte(supplied), []byte(expected)) == 1
+}
+
+func dashboardAuthConfigured() bool {
+	return strings.TrimSpace(os.Getenv(dashboardAuthUserEnv)) != "" &&
+		strings.TrimSpace(os.Getenv(dashboardAuthPasswordEnv)) != ""
+}
+
+func dashboardBasicAuthAllowed(r *http.Request) bool {
+	expectedUser := strings.TrimSpace(os.Getenv(dashboardAuthUserEnv))
+	expectedHash := strings.TrimSpace(os.Getenv(dashboardAuthPasswordEnv))
+	if expectedUser == "" || expectedHash == "" {
+		return false
+	}
+	user, password, ok := r.BasicAuth()
+	if !ok {
+		return false
+	}
+	if subtle.ConstantTimeCompare([]byte(user), []byte(expectedUser)) != 1 {
+		return false
+	}
+	return bcrypt.CompareHashAndPassword([]byte(expectedHash), []byte(password)) == nil
+}
+
+func withDashboardAuth(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !dashboardAuthConfigured() || isLoopbackRemote(r.RemoteAddr) || mutationBearerTokenAllowed(r) || dashboardBasicAuthAllowed(r) {
+			h.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("WWW-Authenticate", `Basic realm="Smart Wi-Fi Manager", charset="UTF-8"`)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "dashboard authentication required"})
+	})
+}
+
+func requireMutationAccess(w http.ResponseWriter, r *http.Request) bool {
+	if isLoopbackRemote(r.RemoteAddr) || mutationBearerTokenAllowed(r) || dashboardBasicAuthAllowed(r) {
+		return true
+	}
+	if strings.TrimSpace(os.Getenv(dashboardTokenEnv)) != "" {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "invalid Smart Wi-Fi Manager mutation token"})
 		return false
 	}
-	return true
+	if dashboardAuthConfigured() {
+		w.Header().Set("WWW-Authenticate", `Basic realm="Smart Wi-Fi Manager", charset="UTF-8"`)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "dashboard authentication required"})
+		return false
+	}
+	writeJSON(w, http.StatusForbidden, map[string]string{"error": dashboardTokenEnv + " is required for remote mutating requests"})
+	return false
 }
 
 func (s *Server) handleMeta(w http.ResponseWriter, _ *http.Request) {
