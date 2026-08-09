@@ -503,6 +503,25 @@ def test_swm_nested_help_shows_add_options(capsys):
     assert "--password-stdin" in output
 
 
+def test_swm_dashboard_help_explains_unexpose_and_password_reset(capsys):
+    assert main(["help", "dashboard"]) == 0
+
+    output = capsys.readouterr().out
+    assert "sudo swm dashboard hide" in output
+    assert "Undo exposure" in output
+    assert "sudo swm dashboard password" in output
+    assert "Set or reset" in output
+    assert "sudo swm dashboard unexpose" in output
+    assert "sudo swm dashboard reset-password" in output
+
+
+def test_dashboard_beginner_aliases_parse():
+    parser = smart_wifi_manager.build_parser()
+
+    assert parser.parse_args(["dashboard", "unexpose"]).dashboard_command == "unexpose"
+    assert parser.parse_args(["dashboard", "reset-password"]).dashboard_command == "reset-password"
+
+
 def test_wifi_modify_alias_updates_profile(tmp_path, capsys):
     config_path = tmp_path / "config.json"
     state_dir = tmp_path / "state"

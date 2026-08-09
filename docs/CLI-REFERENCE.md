@@ -107,7 +107,8 @@ sudo swm dashboard status
 sudo swm dashboard on
 sudo swm dashboard expose
 sudo swm dashboard expose --listen 0.0.0.0:9090
-sudo swm dashboard hide
+sudo swm dashboard hide              # undo exposure
+sudo swm dashboard unexpose          # alias for hide
 sudo swm dashboard off
 ```
 
@@ -120,6 +121,7 @@ Browser password:
 
 ```bash
 sudo swm dashboard password --user admin
+sudo swm dashboard reset-password --user admin
 ```
 
 Machine API token:

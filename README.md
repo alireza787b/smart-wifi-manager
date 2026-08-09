@@ -105,23 +105,36 @@ Check its current state:
 sudo swm dashboard status
 ```
 
-Quick controls:
+Allow access from your LAN or VPN:
 
 ```bash
-sudo swm dashboard on       # start locally
-sudo swm dashboard expose   # allow LAN/VPN access
-sudo swm dashboard hide     # return to local-only access
-sudo swm dashboard off      # stop it completely
+sudo swm dashboard expose
 ```
 
 `dashboard expose` listens on port `9080`. The first time it is exposed, it
 creates a browser username and password and prints the password once. Save it.
 
-To choose a new browser password:
+Undo exposure and return to local-only access:
+
+```bash
+sudo swm dashboard hide
+```
+
+Reset the browser password:
 
 ```bash
 sudo swm dashboard password --user admin
 ```
+
+The password is hidden while you type. Stop the dashboard completely with:
+
+```bash
+sudo swm dashboard off
+```
+
+The Wi-Fi manager keeps running when the dashboard is hidden or stopped.
+`unexpose` is an alias for `hide`, and `reset-password` is an alias for
+`password`.
 
 The dashboard is not meant to be placed directly on the public internet. Use a
 trusted LAN or VPN and a firewall.

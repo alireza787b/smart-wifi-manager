@@ -27,11 +27,22 @@ sudo swm dashboard expose
 Then open `http://DEVICE_IP:9080` from another computer. If no browser login
 exists, the command creates one and prints the password once.
 
+## Undo dashboard exposure
+
 Return to local-only access at any time:
 
 ```bash
 sudo swm dashboard hide
 ```
+
+You may also use the easy-to-remember alias:
+
+```bash
+sudo swm dashboard unexpose
+```
+
+Both commands immediately stop LAN/VPN access and keep the dashboard available
+only at `http://127.0.0.1:9080`.
 
 Stop the dashboard completely:
 
@@ -56,15 +67,21 @@ sudo ufw allow 9080/tcp
 Do not expose the dashboard directly to the public internet. Use a trusted LAN
 or VPN and a firewall.
 
-## Browser login
+## Reset the browser password
 
-Set or rotate the browser password safely:
+Set or reset the browser password safely:
 
 ```bash
 sudo swm dashboard password --user admin
 ```
 
-The password is hidden while you type. Only its bcrypt hash is stored in
+The alias below does the same thing:
+
+```bash
+sudo swm dashboard reset-password --user admin
+```
+
+Type the new password twice when asked. It is hidden while you type. Only its bcrypt hash is stored in
 `/etc/smart-wifi-manager/dashboard.env`.
 
 Browser login and API tokens are different:

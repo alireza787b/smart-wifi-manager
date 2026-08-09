@@ -1405,7 +1405,23 @@ Passwords are requested in a hidden prompt and are never shown by `wifi list`.""
     config_show_parser = config_subparsers.add_parser("show", help="Show config with passwords hidden")
     config_show_parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
 
-    dashboard_parser = subparsers.add_parser("dashboard", help="Control dashboard access and API tokens")
+    dashboard_parser = subparsers.add_parser(
+        "dashboard",
+        help="Control dashboard access and API tokens",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Most common commands:
+  sudo swm dashboard status
+  sudo swm dashboard expose          Allow access from your LAN or VPN
+  sudo swm dashboard hide            Undo exposure; return to local-only
+  sudo swm dashboard password        Set or reset the browser password
+  sudo swm dashboard off             Stop the dashboard completely
+
+Easy-to-remember aliases:
+  sudo swm dashboard unexpose        Same as `hide`
+  sudo swm dashboard reset-password  Same as `password`
+
+The Wi-Fi manager keeps running when the dashboard is hidden or stopped.""",
+    )
     dashboard_parser.add_argument("--env-file", default=str(DEFAULT_DASHBOARD_ENV_PATH), help=argparse.SUPPRESS)
     dashboard_parser.add_argument("--service", default=DEFAULT_DASHBOARD_SERVICE, help=argparse.SUPPRESS)
     dashboard_parser.add_argument("--service-file", default=str(DEFAULT_DASHBOARD_SERVICE_PATH), help=argparse.SUPPRESS)
@@ -1414,7 +1430,11 @@ Passwords are requested in a hidden prompt and are never shown by `wifi list`.""
     dashboard_subparsers.add_parser("status", help="Show dashboard access status")
     dashboard_subparsers.add_parser("on", help="Start the dashboard for this computer only")
     dashboard_subparsers.add_parser("local", help="Allow dashboard access from this computer only")
-    dashboard_subparsers.add_parser("hide", help="Stop LAN/VPN exposure but keep the local dashboard")
+    dashboard_subparsers.add_parser(
+        "hide",
+        aliases=["unexpose"],
+        help="Undo LAN/VPN exposure and return to local-only access",
+    )
     dashboard_subparsers.add_parser("off", help="Stop and disable the dashboard")
     dashboard_expose_parser = dashboard_subparsers.add_parser("expose", help="Expose the dashboard to your LAN or VPN")
     dashboard_expose_parser.add_argument("--listen", default=DEFAULT_DASHBOARD_REMOTE_LISTEN)
@@ -1426,7 +1446,11 @@ Passwords are requested in a hidden prompt and are never shown by `wifi list`.""
     dashboard_token_subparsers.add_parser("status", help="Check whether a token exists")
     dashboard_token_subparsers.add_parser("remove", help="Remove the token")
 
-    dashboard_password_parser = dashboard_subparsers.add_parser("password", help="Set the browser login password")
+    dashboard_password_parser = dashboard_subparsers.add_parser(
+        "password",
+        aliases=["reset-password"],
+        help="Set or reset the browser login password",
+    )
     dashboard_password_parser.add_argument("--user", default="admin")
     dashboard_password_parser.add_argument("--password-stdin", action="store_true", help="Read the password from stdin")
 
@@ -1544,7 +1568,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "dashboard":
         if args.dashboard_command == "status":
             return dashboard_status_command(args)
-        if args.dashboard_command in {"on", "local", "hide"}:
+        if args.dashboard_command in {"on", "local", "hide", "unexpose"}:
             return dashboard_listen_command(args, DEFAULT_DASHBOARD_LISTEN)
         if args.dashboard_command == "expose":
             return dashboard_listen_command(args, args.listen)
@@ -1552,7 +1576,7 @@ def main(argv: list[str] | None = None) -> int:
             return dashboard_off_command(args)
         if args.dashboard_command == "token":
             return dashboard_token_command(args)
-        if args.dashboard_command == "password":
+        if args.dashboard_command in {"password", "reset-password"}:
             return dashboard_password_command(args)
 
     if args.command == "profile":
