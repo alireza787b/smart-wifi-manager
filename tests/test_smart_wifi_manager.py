@@ -2,10 +2,16 @@ from __future__ import annotations
 
 import json
 import logging
+from argparse import Namespace
+from io import StringIO
+from pathlib import Path
 
 import smart_wifi_manager
 from smart_wifi_manager import choose_target_profile, connect_profile, load_config, main, redacted_config
 from profile_control import dry_run_plan, profile_diff, profile_summary, validate_bundle
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_load_config_normalizes_and_sorts_profiles(tmp_path):
@@ -27,6 +33,19 @@ def test_load_config_normalizes_and_sorts_profiles(tmp_path):
 
     assert config["mode"] == "manage"
     assert [profile["id"] for profile in config["profiles"]] == ["a", "b"]
+
+
+def test_default_template_starts_without_fake_wifi_profiles():
+    config = load_config(REPO_ROOT / "templates" / "config.json.template")
+
+    assert config["profiles"] == []
+
+
+def test_dashboard_service_template_uses_runtime_listener_setting():
+    template = (REPO_ROOT / "templates" / "dashboard.service.template").read_text(encoding="utf-8")
+
+    assert "EnvironmentFile=-/etc/smart-wifi-manager/dashboard.env" in template
+    assert "--listen ${SMART_WIFI_MANAGER_DASHBOARD_LISTEN}" in template
 
 
 def test_redacted_config_hides_inline_passwords(tmp_path):
@@ -411,3 +430,139 @@ def test_profile_cli_export_redacts_extra_secret_fields(tmp_path, capsys):
     assert exported["profiles"][0]["secret_status"] == "external file"
     assert "abc" not in exported_text
     assert "/run/private/pass" not in exported_text
+
+
+def test_wifi_cli_add_edit_password_and_disable(tmp_path, monkeypatch, capsys):
+    config_path = tmp_path / "config.json"
+    state_dir = tmp_path / "state"
+    config_path.write_text(json.dumps(smart_wifi_manager.default_config()), encoding="utf-8")
+
+    monkeypatch.setattr(smart_wifi_manager.sys, "stdin", StringIO("first-secret"))
+    assert main([
+        "wifi", "add", "Lab WiFi", "--password-stdin",
+        "--config", str(config_path), "--state-dir", str(state_dir),
+    ]) == 0
+    assert "first-secret" not in capsys.readouterr().out
+
+    assert main([
+        "wifi", "edit", "lab-wifi", "--ssid", "Lab Renamed", "--priority", "140", "--disable",
+        "--config", str(config_path), "--state-dir", str(state_dir),
+    ]) == 0
+    capsys.readouterr()
+
+    monkeypatch.setattr(smart_wifi_manager.sys, "stdin", StringIO("second-secret"))
+    assert main([
+        "wifi", "password", "lab-wifi", "--password-stdin",
+        "--config", str(config_path), "--state-dir", str(state_dir),
+    ]) == 0
+    assert "second-secret" not in capsys.readouterr().out
+
+    config = load_config(config_path)
+    assert config["profiles"][0]["id"] == "lab-wifi"
+    assert config["profiles"][0]["ssid"] == "Lab Renamed"
+    assert config["profiles"][0]["priority"] == 140
+    assert config["profiles"][0]["disabled"] is True
+    assert config["profiles"][0]["password"] == "second-secret"
+    assert (state_dir / "control" / "reload").exists()
+    assert config_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_wifi_cli_open_network_and_remove(tmp_path, capsys):
+    config_path = tmp_path / "config.json"
+    state_dir = tmp_path / "state"
+    config_path.write_text(json.dumps(smart_wifi_manager.default_config()), encoding="utf-8")
+
+    assert main([
+        "wifi", "add", "Guest", "--open",
+        "--config", str(config_path), "--state-dir", str(state_dir),
+    ]) == 0
+    capsys.readouterr()
+    assert load_config(config_path)["allow_open_networks"] is True
+
+    assert main([
+        "wifi", "remove", "guest", "--yes",
+        "--config", str(config_path), "--state-dir", str(state_dir),
+    ]) == 0
+    assert load_config(config_path)["profiles"] == []
+
+
+def test_dashboard_env_round_trip_keeps_secrets_private(tmp_path):
+    env_path = tmp_path / "dashboard.env"
+    values = {
+        smart_wifi_manager.DASHBOARD_LISTEN_ENV: "0.0.0.0:9080",
+        smart_wifi_manager.DASHBOARD_USER_ENV: "admin",
+        smart_wifi_manager.DASHBOARD_PASSWORD_ENV: "$2b$12$hash-value",
+        smart_wifi_manager.DASHBOARD_TOKEN_ENV: "token-value",
+    }
+
+    smart_wifi_manager.write_dashboard_env(env_path, values)
+
+    assert smart_wifi_manager.parse_dashboard_env(env_path) == values
+    assert env_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_dashboard_token_create_and_remove(tmp_path, monkeypatch, capsys):
+    env_path = tmp_path / "dashboard.env"
+    service_path = tmp_path / "dashboard.service"
+    service_path.write_text(
+        "ExecStart=/tmp/dashboard --listen ${SMART_WIFI_MANAGER_DASHBOARD_LISTEN}\n",
+        encoding="utf-8",
+    )
+    restarts = []
+    monkeypatch.setattr(smart_wifi_manager, "restart_dashboard", lambda service: restarts.append(service))
+    base_args = {
+        "env_file": str(env_path),
+        "service": "dashboard-test.service",
+        "service_file": str(service_path),
+    }
+
+    assert smart_wifi_manager.dashboard_token_command(Namespace(**base_args, token_command="create")) == 0
+    created_output = capsys.readouterr().out
+    values = smart_wifi_manager.parse_dashboard_env(env_path)
+    assert values[smart_wifi_manager.DASHBOARD_TOKEN_ENV] in created_output
+    assert values[smart_wifi_manager.DASHBOARD_LISTEN_ENV] == smart_wifi_manager.DEFAULT_DASHBOARD_LISTEN
+
+    assert smart_wifi_manager.dashboard_token_command(Namespace(**base_args, token_command="remove")) == 0
+    capsys.readouterr()
+    assert smart_wifi_manager.DASHBOARD_TOKEN_ENV not in smart_wifi_manager.parse_dashboard_env(env_path)
+    assert restarts == ["dashboard-test.service", "dashboard-test.service"]
+
+
+def test_dashboard_expose_generates_login_and_updates_listener(tmp_path, monkeypatch, capsys):
+    env_path = tmp_path / "dashboard.env"
+    service_path = tmp_path / "dashboard.service"
+    service_path.write_text(
+        "ExecStart=/tmp/dashboard --listen ${SMART_WIFI_MANAGER_DASHBOARD_LISTEN}\n",
+        encoding="utf-8",
+    )
+    systemctl_calls = []
+    monkeypatch.setattr(
+        smart_wifi_manager,
+        "hash_dashboard_password",
+        lambda password, binary_path: "$2b$12$generated-hash",
+    )
+    monkeypatch.setattr(
+        smart_wifi_manager,
+        "run_systemctl",
+        lambda *arguments: systemctl_calls.append(arguments),
+    )
+    args = Namespace(
+        env_file=str(env_path),
+        service="dashboard-test.service",
+        service_file=str(service_path),
+        dashboard_binary=str(tmp_path / "dashboard"),
+    )
+
+    assert smart_wifi_manager.dashboard_listen_command(args, "0.0.0.0:9080") == 0
+
+    output = capsys.readouterr().out
+    values = smart_wifi_manager.parse_dashboard_env(env_path)
+    assert values[smart_wifi_manager.DASHBOARD_LISTEN_ENV] == "0.0.0.0:9080"
+    assert values[smart_wifi_manager.DASHBOARD_USER_ENV] == "admin"
+    assert values[smart_wifi_manager.DASHBOARD_PASSWORD_ENV] == "$2b$12$generated-hash"
+    assert "http://DEVICE_IP:9080" in output
+    assert "Login password:" in output
+    assert systemctl_calls == [
+        ("enable", "dashboard-test.service"),
+        ("restart", "dashboard-test.service"),
+    ]

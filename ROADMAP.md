@@ -6,6 +6,8 @@ computers, drones, and robots.
 ## Current Focus
 
 - clear dashboard add/edit/remove/re-prioritize workflows
+- simple terminal Wi-Fi editing and dashboard exposure controls
+- browser login and machine API token rotation
 - safe NetworkManager profile handling
 - profile import/export and validation
 - MDS Fleet Ops integration through sanitized profile summaries and drift hashes
@@ -13,9 +15,7 @@ computers, drones, and robots.
 ## Near-Term
 
 - finalized brand assets after logo approval
-- optional sidecar dashboard/API auth design
 - Caddy/reverse-proxy guidance for trusted multi-dashboard deployments
-- stronger CLI workflows for field recovery and automation
 - richer MDS Fleet Ops profile handoff examples for large fleets
 
 ## Later

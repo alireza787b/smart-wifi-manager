@@ -9,14 +9,18 @@ files used by the optional web dashboard.
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import logging
 import os
 import platform
+import re
+import secrets
 import shlex
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -53,6 +57,17 @@ DEFAULT_CONTROL_DIR_NAME = "control"
 DEFAULT_SCAN_TRIGGER_FILE = "scan-now"
 DEFAULT_RELOAD_TRIGGER_FILE = "reload"
 DEFAULT_PROFILE_PLAN_PATH = DEFAULT_STATE_DIR / "profile-control" / "last-plan.json"
+DEFAULT_DASHBOARD_ENV_PATH = Path("/etc/smart-wifi-manager/dashboard.env")
+DEFAULT_DASHBOARD_SERVICE = "smart-wifi-manager-dashboard.service"
+DEFAULT_DASHBOARD_SERVICE_PATH = Path("/etc/systemd/system/smart-wifi-manager-dashboard.service")
+DEFAULT_DASHBOARD_LISTEN = "127.0.0.1:9080"
+DEFAULT_DASHBOARD_REMOTE_LISTEN = "0.0.0.0:9080"
+DEFAULT_DASHBOARD_BINARY_PATH = Path(__file__).with_name("build") / "smart-wifi-manager-dashboard"
+DASHBOARD_LISTEN_ENV = "SMART_WIFI_MANAGER_DASHBOARD_LISTEN"
+DASHBOARD_TOKEN_ENV = "SMART_WIFI_MANAGER_API_TOKEN"
+DASHBOARD_USER_ENV = "SMART_WIFI_MANAGER_DASHBOARD_USER"
+DASHBOARD_PASSWORD_ENV = "SMART_WIFI_MANAGER_DASHBOARD_PASSWORD_BCRYPT"
+DASHBOARD_OPEN_ENV = "SMART_WIFI_MANAGER_ALLOW_UNAUTHENTICATED_MUTATIONS"
 SECRET_FIELD_NAMES = {"password", "passphrase", "psk", "secret", "token", "api_key", "private_key"}
 EXTERNAL_SECRET_FIELD_NAMES = {
     "password_file",
@@ -728,6 +743,467 @@ def print_json(path: Path, redacted: bool = False) -> int:
     return 0
 
 
+def save_config(config_path: Path, config: dict[str, Any], state_dir: Path = DEFAULT_STATE_DIR) -> None:
+    """Validate and atomically save an operator-edited config."""
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as handle:
+        candidate_path = Path(handle.name)
+        handle.write(json.dumps(config, indent=2, sort_keys=True) + "\n")
+    try:
+        normalized = load_config(candidate_path)
+    finally:
+        candidate_path.unlink(missing_ok=True)
+    atomic_write_json(config_path, normalized)
+    os.chmod(config_path, 0o600)
+    control_dir = state_dir / DEFAULT_CONTROL_DIR_NAME
+    control_dir.mkdir(parents=True, exist_ok=True)
+    (control_dir / DEFAULT_RELOAD_TRIGGER_FILE).touch(mode=0o600, exist_ok=True)
+
+
+def profile_id_from_ssid(ssid: str) -> str:
+    profile_id = re.sub(r"[^a-z0-9]+", "-", ssid.strip().lower()).strip("-")
+    return profile_id[:48] or "network"
+
+
+def unique_profile_id(config: dict[str, Any], requested: str) -> str:
+    used = {str(profile.get("id", "")).lower() for profile in config.get("profiles", [])}
+    base = profile_id_from_ssid(requested)
+    if base.lower() not in used:
+        return base
+    for suffix in range(2, 1000):
+        candidate = f"{base}-{suffix}"
+        if candidate.lower() not in used:
+            return candidate
+    raise ValueError("Could not create a unique profile id")
+
+
+def find_profile_index(config: dict[str, Any], selector: str) -> int:
+    selector_lower = selector.strip().lower()
+    id_matches = [
+        index
+        for index, profile in enumerate(config.get("profiles", []))
+        if str(profile.get("id", "")).lower() == selector_lower
+    ]
+    if id_matches:
+        return id_matches[0]
+    ssid_matches = [
+        index
+        for index, profile in enumerate(config.get("profiles", []))
+        if str(profile.get("ssid", "")).lower() == selector_lower
+    ]
+    if len(ssid_matches) == 1:
+        return ssid_matches[0]
+    if len(ssid_matches) > 1:
+        raise ValueError(f"More than one profile uses SSID {selector!r}; use the profile id")
+    raise ValueError(f"Wi-Fi profile not found: {selector}")
+
+
+def read_secret_from_stdin(label: str) -> str:
+    value = sys.stdin.read().rstrip("\r\n")
+    if not value:
+        raise ValueError(f"{label} from stdin is empty")
+    return value
+
+
+def prompt_wifi_password() -> str:
+    if not sys.stdin.isatty():
+        raise ValueError("An interactive terminal is required; use --password-stdin or --password-file")
+    return getpass.getpass("Wi-Fi password (hidden): ")
+
+
+def wifi_list_command(args: argparse.Namespace) -> int:
+    config = load_config(Path(args.config))
+    profiles = config.get("profiles", [])
+    if args.json:
+        return _print_payload(redacted_config(config))
+    if not profiles:
+        print("No saved Wi-Fi networks.")
+        return 0
+    print(f"{'ID':<22} {'SSID':<30} {'PRIORITY':<8} {'STATE':<8} PASSWORD")
+    for profile in profiles:
+        secret_state = "file" if profile["password_file"] else "stored" if profile["password"] else "none"
+        state = "disabled" if profile["disabled"] else "enabled"
+        print(
+            f"{profile['id'][:22]:<22} {profile['ssid'][:30]:<30} "
+            f"{profile['priority']:<8} {state:<8} {secret_state}"
+        )
+    return 0
+
+
+def wifi_add_command(args: argparse.Namespace) -> int:
+    config_path = Path(args.config)
+    config = load_config(config_path)
+    if any(str(profile.get("ssid", "")).lower() == args.ssid.strip().lower() for profile in config["profiles"]):
+        raise ValueError(f"SSID {args.ssid!r} is already saved; use 'swm wifi edit {shlex.quote(args.ssid)}'")
+
+    password = ""
+    password_file = args.password_file or ""
+    if args.password_stdin:
+        password = read_secret_from_stdin("Wi-Fi password")
+    elif not args.open and not password_file:
+        password = prompt_wifi_password()
+        if not password and not args.connection_name:
+            raise ValueError("Password cannot be empty. Use --open for Wi-Fi without a password.")
+
+    if args.open:
+        config["allow_open_networks"] = True
+
+    profile_id = args.id or unique_profile_id(config, args.ssid)
+    config["profiles"].append(
+        {
+            "id": profile_id,
+            "ssid": args.ssid.strip(),
+            "priority": args.priority,
+            "connection_name": args.connection_name or "",
+            "password": password,
+            "password_file": password_file,
+            "autoconnect": True,
+            "disabled": False,
+            "notes": args.notes or "",
+        }
+    )
+    save_config(config_path, config, Path(args.state_dir))
+    print(f"Saved Wi-Fi network {args.ssid!r} as {profile_id!r}.")
+    return 0
+
+
+def wifi_edit_command(args: argparse.Namespace) -> int:
+    config_path = Path(args.config)
+    config = load_config(config_path)
+    index = find_profile_index(config, args.profile)
+    profile = config["profiles"][index]
+    changed = False
+    for arg_name, field_name in (
+        ("ssid", "ssid"),
+        ("priority", "priority"),
+        ("connection_name", "connection_name"),
+        ("password_file", "password_file"),
+        ("notes", "notes"),
+    ):
+        value = getattr(args, arg_name)
+        if value is not None:
+            profile[field_name] = value.strip() if isinstance(value, str) else value
+            changed = True
+    if args.disabled is not None:
+        profile["disabled"] = args.disabled
+        changed = True
+    if args.ssid is not None and any(
+        other_index != index and str(other.get("ssid", "")).lower() == args.ssid.strip().lower()
+        for other_index, other in enumerate(config["profiles"])
+    ):
+        raise ValueError(f"SSID {args.ssid!r} is already saved")
+    if args.password_file:
+        profile["password"] = ""
+    if args.clear_password:
+        profile["password"] = ""
+        profile["password_file"] = ""
+        changed = True
+    if not changed:
+        raise ValueError("No changes supplied. Example: swm wifi edit home --ssid 'New name' --priority 120")
+    save_config(config_path, config, Path(args.state_dir))
+    print(f"Updated Wi-Fi network {profile['ssid']!r}.")
+    return 0
+
+
+def wifi_password_command(args: argparse.Namespace) -> int:
+    config_path = Path(args.config)
+    config = load_config(config_path)
+    index = find_profile_index(config, args.profile)
+    password = read_secret_from_stdin("Wi-Fi password") if args.password_stdin else prompt_wifi_password()
+    if not password:
+        raise ValueError("Wi-Fi password cannot be empty")
+    config["profiles"][index]["password"] = password
+    config["profiles"][index]["password_file"] = ""
+    save_config(config_path, config, Path(args.state_dir))
+    print(f"Updated the password for {config['profiles'][index]['ssid']!r}.")
+    return 0
+
+
+def wifi_state_command(args: argparse.Namespace, disabled: bool) -> int:
+    config_path = Path(args.config)
+    config = load_config(config_path)
+    index = find_profile_index(config, args.profile)
+    config["profiles"][index]["disabled"] = disabled
+    save_config(config_path, config, Path(args.state_dir))
+    verb = "Disabled" if disabled else "Enabled"
+    print(f"{verb} Wi-Fi network {config['profiles'][index]['ssid']!r}.")
+    return 0
+
+
+def wifi_remove_command(args: argparse.Namespace) -> int:
+    config_path = Path(args.config)
+    config = load_config(config_path)
+    index = find_profile_index(config, args.profile)
+    profile = config["profiles"][index]
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise ValueError("Use --yes for non-interactive removal")
+        answer = input(f"Remove saved Wi-Fi network {profile['ssid']!r}? [y/N] ").strip().lower()
+        if answer not in {"y", "yes"}:
+            print("No changes made.")
+            return 0
+    del config["profiles"][index]
+    save_config(config_path, config, Path(args.state_dir))
+    print(f"Removed Wi-Fi network {profile['ssid']!r}.")
+    return 0
+
+
+def config_edit_command(args: argparse.Namespace) -> int:
+    config_path = Path(args.config)
+    load_config(config_path)
+    editor_value = os.environ.get("EDITOR", "").strip()
+    if editor_value:
+        editor = shlex.split(editor_value)
+    else:
+        editor_name = next((name for name in ("nano", "vi") if shutil_which(name)), None)
+        if not editor_name:
+            raise ValueError("No editor found. Set EDITOR, for example: export EDITOR=nano")
+        editor = [editor_name]
+
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as handle:
+        edit_path = Path(handle.name)
+        handle.write(config_path.read_text(encoding="utf-8"))
+    try:
+        result = subprocess.run([*editor, str(edit_path)], check=False)
+        if result.returncode != 0:
+            raise ValueError(f"Editor exited with status {result.returncode}; no changes were saved")
+        raw = json.loads(edit_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("Config must contain one JSON object; no changes were saved")
+        load_config(edit_path)
+        save_config(config_path, raw, Path(args.state_dir))
+    finally:
+        edit_path.unlink(missing_ok=True)
+    print(f"Saved and validated {config_path}.")
+    return 0
+
+
+def parse_dashboard_env(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not path.exists():
+        return values
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        try:
+            parts = shlex.split(line, comments=True, posix=True)
+        except ValueError as exc:
+            raise ValueError(f"Invalid dashboard environment line: {raw_line}") from exc
+        if len(parts) != 1 or "=" not in parts[0]:
+            raise ValueError(f"Invalid dashboard environment line: {raw_line}")
+        key, value = parts[0].split("=", 1)
+        values[key] = value
+    return values
+
+
+def dashboard_env_quote(value: str) -> str:
+    if "'" in value or "\n" in value or "\r" in value:
+        raise ValueError("Dashboard environment values cannot contain quotes or newlines")
+    return f"'{value}'"
+
+
+def write_dashboard_env(path: Path, values: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    preferred_order = (
+        DASHBOARD_LISTEN_ENV,
+        DASHBOARD_USER_ENV,
+        DASHBOARD_PASSWORD_ENV,
+        DASHBOARD_TOKEN_ENV,
+        DASHBOARD_OPEN_ENV,
+    )
+    ordered_keys = [key for key in preferred_order if values.get(key) is not None]
+    ordered_keys.extend(sorted(key for key in values if key not in preferred_order))
+    lines = [
+        "# Smart Wi-Fi Manager dashboard settings",
+        "# Managed by install.sh and the swm command.",
+    ]
+    lines.extend(f"{key}={dashboard_env_quote(values[key])}" for key in ordered_keys if values[key] != "")
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    tmp_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.chmod(tmp_path, 0o600)
+    os.replace(tmp_path, path)
+
+
+def dashboard_listen_is_loopback(listen: str) -> bool:
+    host = listen.rsplit(":", 1)[0].strip("[]").lower()
+    return host == "localhost" or host == "::1" or host.startswith("127.")
+
+
+def validate_dashboard_listen(listen: str) -> str:
+    value = listen.strip()
+    if ":" not in value:
+        raise ValueError("Dashboard address must include a port, for example 0.0.0.0:9080")
+    port_text = value.rsplit(":", 1)[1]
+    try:
+        port = int(port_text)
+    except ValueError as exc:
+        raise ValueError("Dashboard port must be a number") from exc
+    if not 1 <= port <= 65535:
+        raise ValueError("Dashboard port must be between 1 and 65535")
+    return value
+
+
+def hash_dashboard_password(password: str, binary_path: Path = DEFAULT_DASHBOARD_BINARY_PATH) -> str:
+    if not binary_path.is_file() or not os.access(binary_path, os.X_OK):
+        raise ValueError(
+            f"Dashboard binary not found at {binary_path}. Run 'sudo ./install.sh --install-dashboard-only' first."
+        )
+    proc = subprocess.run(
+        [str(binary_path), "--hash-password"],
+        input=password,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    password_hash = proc.stdout.strip()
+    if proc.returncode != 0 or not password_hash.startswith(("$2a$", "$2b$", "$2y$")):
+        raise ValueError(proc.stderr.strip() or "Dashboard password hashing failed")
+    return password_hash
+
+
+def run_systemctl(*arguments: str) -> None:
+    proc = subprocess.run(["systemctl", *arguments], capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise ValueError(proc.stderr.strip() or proc.stdout.strip() or "systemctl command failed")
+
+
+def restart_dashboard(service: str = DEFAULT_DASHBOARD_SERVICE) -> None:
+    active = subprocess.run(
+        ["systemctl", "is-active", service], capture_output=True, text=True, check=False
+    ).returncode == 0
+    if active:
+        run_systemctl("restart", service)
+
+
+def ensure_dynamic_dashboard_service(service_path: Path = DEFAULT_DASHBOARD_SERVICE_PATH) -> None:
+    if not service_path.exists():
+        raise ValueError("Dashboard is not installed. Run 'sudo ./install.sh' first.")
+    payload = service_path.read_text(encoding="utf-8")
+    if DASHBOARD_LISTEN_ENV not in payload:
+        raise ValueError("Dashboard service needs updating. Run 'sudo ./install.sh --install-dashboard-only' once.")
+
+
+def ensure_dashboard_login(values: dict[str, str], binary_path: Path) -> tuple[dict[str, str], str | None]:
+    if values.get(DASHBOARD_USER_ENV) and values.get(DASHBOARD_PASSWORD_ENV):
+        return values, None
+    password = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_.") for _ in range(24))
+    values[DASHBOARD_USER_ENV] = "admin"
+    values[DASHBOARD_PASSWORD_ENV] = hash_dashboard_password(password, binary_path)
+    return values, password
+
+
+def dashboard_status_command(args: argparse.Namespace) -> int:
+    if not Path(args.service_file).exists():
+        print("Dashboard is not installed. Run: sudo ./install.sh")
+        return 0
+    values = parse_dashboard_env(Path(args.env_file))
+    listen = values.get(DASHBOARD_LISTEN_ENV, DEFAULT_DASHBOARD_LISTEN)
+    active = subprocess.run(
+        ["systemctl", "is-active", args.service], capture_output=True, text=True, check=False
+    ).returncode == 0
+    enabled = subprocess.run(
+        ["systemctl", "is-enabled", args.service], capture_output=True, text=True, check=False
+    ).returncode == 0
+    print(f"Dashboard: {'running' if active else 'stopped'} ({'starts at boot' if enabled else 'disabled at boot'})")
+    print(f"Listening: {listen}")
+    print(f"Exposure:  {'LAN/VPN' if not dashboard_listen_is_loopback(listen) else 'this computer only'}")
+    print(f"Login:     {'configured' if values.get(DASHBOARD_USER_ENV) and values.get(DASHBOARD_PASSWORD_ENV) else 'not configured'}")
+    print(f"API token: {'configured' if values.get(DASHBOARD_TOKEN_ENV) else 'not configured'}")
+    return 0
+
+
+def dashboard_listen_command(args: argparse.Namespace, listen: str) -> int:
+    ensure_dynamic_dashboard_service(Path(args.service_file))
+    values = parse_dashboard_env(Path(args.env_file))
+    listen = validate_dashboard_listen(listen)
+    values[DASHBOARD_LISTEN_ENV] = listen
+    values.pop(DASHBOARD_OPEN_ENV, None)
+    generated_password: str | None = None
+    if not dashboard_listen_is_loopback(listen):
+        values, generated_password = ensure_dashboard_login(values, Path(args.dashboard_binary))
+    write_dashboard_env(Path(args.env_file), values)
+    run_systemctl("enable", args.service)
+    run_systemctl("restart", args.service)
+    if dashboard_listen_is_loopback(listen):
+        print(f"Dashboard is available only on this computer: http://{listen}")
+    else:
+        port = listen.rsplit(":", 1)[1]
+        print(f"Dashboard is exposed to your LAN/VPN. Open: http://DEVICE_IP:{port}")
+        if generated_password:
+            print("Login username: admin")
+            print(f"Login password: {generated_password}")
+            print("Save this password now. It cannot be displayed again.")
+        else:
+            print(f"Login username: {values.get(DASHBOARD_USER_ENV, 'admin')}")
+    return 0
+
+
+def dashboard_off_command(args: argparse.Namespace) -> int:
+    run_systemctl("disable", "--now", args.service)
+    print("Dashboard stopped and disabled at boot. Wi-Fi management is still running.")
+    return 0
+
+
+def dashboard_token_command(args: argparse.Namespace) -> int:
+    env_path = Path(args.env_file)
+    values = parse_dashboard_env(env_path)
+    if args.token_command == "status":
+        print("API token is configured." if values.get(DASHBOARD_TOKEN_ENV) else "No API token is configured.")
+        return 0
+    ensure_dynamic_dashboard_service(Path(args.service_file))
+    if args.token_command == "remove":
+        listen = values.get(DASHBOARD_LISTEN_ENV, DEFAULT_DASHBOARD_LISTEN)
+        has_login = values.get(DASHBOARD_USER_ENV) and values.get(DASHBOARD_PASSWORD_ENV)
+        if not dashboard_listen_is_loopback(listen) and not has_login:
+            raise ValueError("Set a dashboard password or run 'swm dashboard hide' before removing the API token.")
+        values.pop(DASHBOARD_TOKEN_ENV, None)
+        values.pop(DASHBOARD_OPEN_ENV, None)
+        write_dashboard_env(env_path, values)
+        restart_dashboard(args.service)
+        print("API token removed.")
+        return 0
+    if args.token_command == "create" and values.get(DASHBOARD_TOKEN_ENV):
+        raise ValueError("An API token already exists. Use 'swm dashboard token rotate' to replace it.")
+    token = secrets.token_urlsafe(32)
+    values[DASHBOARD_TOKEN_ENV] = token
+    values.pop(DASHBOARD_OPEN_ENV, None)
+    values.setdefault(DASHBOARD_LISTEN_ENV, DEFAULT_DASHBOARD_LISTEN)
+    write_dashboard_env(env_path, values)
+    restart_dashboard(args.service)
+    verb = "rotated" if args.token_command == "rotate" else "created"
+    print(f"API token {verb}: {token}")
+    print("Save this token now. It cannot be displayed again.")
+    return 0
+
+
+def dashboard_password_command(args: argparse.Namespace) -> int:
+    ensure_dynamic_dashboard_service(Path(args.service_file))
+    env_path = Path(args.env_file)
+    values = parse_dashboard_env(env_path)
+    if args.password_stdin:
+        password = read_secret_from_stdin("Dashboard password")
+    else:
+        if not sys.stdin.isatty():
+            raise ValueError("An interactive terminal is required; use --password-stdin")
+        password = getpass.getpass("New dashboard password (hidden): ")
+        confirmation = getpass.getpass("Repeat dashboard password: ")
+        if password != confirmation:
+            raise ValueError("Passwords did not match")
+        if not password:
+            raise ValueError("Dashboard password cannot be empty")
+    if len(password) < 8:
+        raise ValueError("Dashboard password must be at least 8 characters")
+    values[DASHBOARD_USER_ENV] = args.user
+    values[DASHBOARD_PASSWORD_ENV] = hash_dashboard_password(password, Path(args.dashboard_binary))
+    values.pop(DASHBOARD_OPEN_ENV, None)
+    values.setdefault(DASHBOARD_LISTEN_ENV, DEFAULT_DASHBOARD_LISTEN)
+    write_dashboard_env(env_path, values)
+    restart_dashboard(args.service)
+    print(f"Dashboard login updated for user {args.user!r}.")
+    return 0
+
+
 def _print_payload(payload: dict[str, Any]) -> int:
     print(json.dumps(payload, indent=2, sort_keys=True))
     return 0
@@ -819,7 +1295,95 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Smart Wi-Fi Manager")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    run_parser = subparsers.add_parser("run", help="Run the Wi-Fi manager loop")
+    wifi_parser = subparsers.add_parser("wifi", help="Add and manage saved Wi-Fi networks")
+    wifi_subparsers = wifi_parser.add_subparsers(dest="wifi_command", required=True)
+
+    wifi_list_parser = wifi_subparsers.add_parser("list", help="List saved Wi-Fi networks")
+    wifi_list_parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
+    wifi_list_parser.add_argument("--json", action="store_true", help="Print redacted JSON")
+
+    wifi_add_parser = wifi_subparsers.add_parser("add", help="Add a saved Wi-Fi network")
+    wifi_add_parser.add_argument("ssid", help="Wi-Fi network name")
+    wifi_add_parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
+    wifi_add_parser.add_argument("--state-dir", default=str(DEFAULT_STATE_DIR))
+    wifi_add_parser.add_argument("--id")
+    wifi_add_parser.add_argument("--priority", type=int, default=100)
+    wifi_add_parser.add_argument("--connection-name")
+    wifi_add_parser.add_argument("--notes")
+    wifi_add_secret_group = wifi_add_parser.add_mutually_exclusive_group()
+    wifi_add_secret_group.add_argument("--open", action="store_true", help="The network has no password")
+    wifi_add_secret_group.add_argument("--password-file", help="Read the password from this file at runtime")
+    wifi_add_secret_group.add_argument("--password-stdin", action="store_true", help="Read the password from stdin")
+
+    wifi_edit_parser = wifi_subparsers.add_parser("edit", help="Change fields on a saved Wi-Fi network")
+    wifi_edit_parser.add_argument("profile", help="Profile id or SSID")
+    wifi_edit_parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
+    wifi_edit_parser.add_argument("--state-dir", default=str(DEFAULT_STATE_DIR))
+    wifi_edit_parser.add_argument("--ssid")
+    wifi_edit_parser.add_argument("--priority", type=int)
+    wifi_edit_parser.add_argument("--connection-name")
+    wifi_edit_parser.add_argument("--password-file")
+    wifi_edit_parser.add_argument("--notes")
+    wifi_edit_parser.add_argument("--clear-password", action="store_true")
+    wifi_edit_state_group = wifi_edit_parser.add_mutually_exclusive_group()
+    wifi_edit_state_group.add_argument("--enable", dest="disabled", action="store_false")
+    wifi_edit_state_group.add_argument("--disable", dest="disabled", action="store_true")
+    wifi_edit_parser.set_defaults(disabled=None)
+
+    wifi_password_parser = wifi_subparsers.add_parser("password", help="Change a Wi-Fi password safely")
+    wifi_password_parser.add_argument("profile", help="Profile id or SSID")
+    wifi_password_parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
+    wifi_password_parser.add_argument("--state-dir", default=str(DEFAULT_STATE_DIR))
+    wifi_password_parser.add_argument("--password-stdin", action="store_true", help="Read the password from stdin")
+
+    for command_name in ("enable", "disable"):
+        state_parser = wifi_subparsers.add_parser(command_name, help=f"{command_name.title()} a saved Wi-Fi network")
+        state_parser.add_argument("profile", help="Profile id or SSID")
+        state_parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
+        state_parser.add_argument("--state-dir", default=str(DEFAULT_STATE_DIR))
+
+    wifi_remove_parser = wifi_subparsers.add_parser("remove", help="Remove a saved Wi-Fi network")
+    wifi_remove_parser.add_argument("profile", help="Profile id or SSID")
+    wifi_remove_parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
+    wifi_remove_parser.add_argument("--state-dir", default=str(DEFAULT_STATE_DIR))
+    wifi_remove_parser.add_argument("--yes", action="store_true", help="Skip confirmation")
+
+    config_parser = subparsers.add_parser("config", help="Inspect or edit the raw JSON config")
+    config_subparsers = config_parser.add_subparsers(dest="config_command", required=True)
+    config_edit_parser = config_subparsers.add_parser("edit", help="Edit raw JSON in your terminal editor")
+    config_edit_parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
+    config_edit_parser.add_argument("--state-dir", default=str(DEFAULT_STATE_DIR))
+    config_check_parser = config_subparsers.add_parser("check", help="Check that the config is valid")
+    config_check_parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
+    config_show_parser = config_subparsers.add_parser("show", help="Show config with passwords hidden")
+    config_show_parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
+
+    dashboard_parser = subparsers.add_parser("dashboard", help="Control dashboard access and API tokens")
+    dashboard_parser.add_argument("--env-file", default=str(DEFAULT_DASHBOARD_ENV_PATH), help=argparse.SUPPRESS)
+    dashboard_parser.add_argument("--service", default=DEFAULT_DASHBOARD_SERVICE, help=argparse.SUPPRESS)
+    dashboard_parser.add_argument("--service-file", default=str(DEFAULT_DASHBOARD_SERVICE_PATH), help=argparse.SUPPRESS)
+    dashboard_parser.add_argument("--dashboard-binary", default=str(DEFAULT_DASHBOARD_BINARY_PATH), help=argparse.SUPPRESS)
+    dashboard_subparsers = dashboard_parser.add_subparsers(dest="dashboard_command", required=True)
+    dashboard_subparsers.add_parser("status", help="Show dashboard access status")
+    dashboard_subparsers.add_parser("on", help="Start the dashboard for this computer only")
+    dashboard_subparsers.add_parser("local", help="Allow dashboard access from this computer only")
+    dashboard_subparsers.add_parser("hide", help="Stop LAN/VPN exposure but keep the local dashboard")
+    dashboard_subparsers.add_parser("off", help="Stop and disable the dashboard")
+    dashboard_expose_parser = dashboard_subparsers.add_parser("expose", help="Expose the dashboard to your LAN or VPN")
+    dashboard_expose_parser.add_argument("--listen", default=DEFAULT_DASHBOARD_REMOTE_LISTEN)
+
+    dashboard_token_parser = dashboard_subparsers.add_parser("token", help="Manage the machine API token")
+    dashboard_token_subparsers = dashboard_token_parser.add_subparsers(dest="token_command", required=True)
+    dashboard_token_subparsers.add_parser("create", help="Create and show a new token")
+    dashboard_token_subparsers.add_parser("rotate", help="Replace and show the token")
+    dashboard_token_subparsers.add_parser("status", help="Check whether a token exists")
+    dashboard_token_subparsers.add_parser("remove", help="Remove the token")
+
+    dashboard_password_parser = dashboard_subparsers.add_parser("password", help="Set the browser login password")
+    dashboard_password_parser.add_argument("--user", default="admin")
+    dashboard_password_parser.add_argument("--password-stdin", action="store_true", help="Read the password from stdin")
+
+    run_parser = subparsers.add_parser("run", help="Internal: run the Wi-Fi manager service")
     run_parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
     run_parser.add_argument("--status-file", default=str(DEFAULT_STATUS_PATH))
     run_parser.add_argument("--state-dir", default=str(DEFAULT_STATE_DIR))
@@ -827,14 +1391,14 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--once", action="store_true")
     run_parser.add_argument("--verbose", action="store_true")
 
-    validate_parser = subparsers.add_parser("validate-config", help="Validate config and exit")
+    validate_parser = subparsers.add_parser("validate-config", help="Advanced: validate a config file")
     validate_parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
 
-    print_parser = subparsers.add_parser("print-config", help="Print config and exit")
+    print_parser = subparsers.add_parser("print-config", help="Advanced: print a config file")
     print_parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
     print_parser.add_argument("--redacted", action="store_true")
 
-    profile_parser = subparsers.add_parser("profile", help="Profile control commands")
+    profile_parser = subparsers.add_parser("profile", help="Advanced fleet profile commands")
     profile_subparsers = profile_parser.add_subparsers(dest="profile_command", required=True)
 
     profile_list_parser = profile_subparsers.add_parser("list", help="List redacted profile summary")
@@ -898,6 +1462,46 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "print-config":
         return print_json(config_path, redacted=bool(args.redacted))
 
+    if args.command == "wifi":
+        if args.wifi_command == "list":
+            return wifi_list_command(args)
+        if args.wifi_command == "add":
+            return wifi_add_command(args)
+        if args.wifi_command == "edit":
+            return wifi_edit_command(args)
+        if args.wifi_command == "password":
+            return wifi_password_command(args)
+        if args.wifi_command == "enable":
+            return wifi_state_command(args, disabled=False)
+        if args.wifi_command == "disable":
+            return wifi_state_command(args, disabled=True)
+        if args.wifi_command == "remove":
+            return wifi_remove_command(args)
+
+    if args.command == "config":
+        if args.config_command == "edit":
+            return config_edit_command(args)
+        if args.config_command == "check":
+            load_config(config_path)
+            print(f"Config is valid: {config_path}")
+            return 0
+        if args.config_command == "show":
+            return print_json(config_path, redacted=True)
+
+    if args.command == "dashboard":
+        if args.dashboard_command == "status":
+            return dashboard_status_command(args)
+        if args.dashboard_command in {"on", "local", "hide"}:
+            return dashboard_listen_command(args, DEFAULT_DASHBOARD_LISTEN)
+        if args.dashboard_command == "expose":
+            return dashboard_listen_command(args, args.listen)
+        if args.dashboard_command == "off":
+            return dashboard_off_command(args)
+        if args.dashboard_command == "token":
+            return dashboard_token_command(args)
+        if args.dashboard_command == "password":
+            return dashboard_password_command(args)
+
     if args.command == "profile":
         if args.profile_command == "list":
             return profile_list_command(args)
@@ -929,4 +1533,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (FileNotFoundError, json.JSONDecodeError, PermissionError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None

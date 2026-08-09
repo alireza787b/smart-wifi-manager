@@ -15,11 +15,11 @@ func TestDashboardIncludesExplicitProfileDialog(t *testing.T) {
 	for _, required := range []string{
 		"id=\"profileDialogBackdrop\"",
 		"id=\"dialogPassword\"",
-		"Save &amp; Scan Now",
+		"Save and scan",
 		"openProfileDialog",
 		"stored - leave blank to keep",
 		"profileSecretStatus",
-		"secret:",
+		"password saved",
 	} {
 		if !strings.Contains(html, required) {
 			t.Fatalf("dashboard missing %q", required)

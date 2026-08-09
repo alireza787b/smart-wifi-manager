@@ -18,8 +18,10 @@
       --line: #2a3b4d;
     }
     * { box-sizing: border-box; }
+    html { min-height: 100%; background: #0f1720; }
     body {
       margin: 0;
+      min-height: 100vh;
       font-family: ui-sans-serif, system-ui, sans-serif;
       background: linear-gradient(180deg, #0f1720 0%, #131d28 100%);
       color: var(--text);
@@ -126,6 +128,33 @@
       flex-wrap: wrap;
     }
     .actions > * { flex: 1 1 180px; }
+    details.advanced {
+      margin-top: 20px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: rgba(12, 20, 28, 0.56);
+    }
+    details.advanced > summary {
+      cursor: pointer;
+      padding: 16px;
+      color: var(--muted);
+      font-weight: 700;
+    }
+    details.advanced[open] > summary { border-bottom: 1px solid var(--line); }
+    .advanced-content { padding: 0 16px 16px; }
+    details.profile-more { position: relative; }
+    details.profile-more > summary {
+      cursor: pointer;
+      list-style: none;
+      padding: 8px 10px;
+      border: 1px solid #2e4356;
+      border-radius: 10px;
+      background: #223040;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    details.profile-more > summary::-webkit-details-marker { display: none; }
+    .profile-more-actions { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
     .notice {
       display: none;
       margin: 14px 0 0;
@@ -292,104 +321,102 @@
 <body>
   <header>
     <h1><svg class="brand-mark" viewBox="0 0 96 96" aria-hidden="true"><rect width="96" height="96" rx="22" fill="#09111c"/><rect x="38" y="58" width="20" height="20" rx="5" fill="#f8fbff"/><path d="M31 49c9-9 25-9 34 0" fill="none" stroke="#36d399" stroke-width="6" stroke-linecap="round"/><path d="M21 36c15-16 39-16 54 0" fill="none" stroke="#36d399" stroke-width="6" stroke-linecap="round"/><path d="M48 78v10" stroke="#20d6ff" stroke-width="5" stroke-linecap="round"/></svg> Smart Wi-Fi Manager</h1>
-    <p>Local status, profile control, and configuration for NetworkManager-based Wi-Fi failover.</p>
+    <p>See the current connection and manage the Wi-Fi networks this computer may use.</p>
   </header>
   <main>
+    <div id="configNotice" class="notice" role="status" aria-live="polite"></div>
     <section class="grid">
       <article class="panel">
-        <h2>Live Status</h2>
+        <h2>Connection</h2>
         <div id="statusBadges"></div>
         <div class="stack" id="statusFields"></div>
       </article>
       <article class="panel">
-        <h2>System & Paths</h2>
-        <div id="metaBadges"></div>
-        <div class="stack" id="metaFields"></div>
-      </article>
-      <article class="panel">
-        <h2>Service Actions</h2>
+        <h2>Quick actions</h2>
         <div class="actions">
-          <button id="scanNowBtn">Trigger Scan</button>
+          <button id="scanNowBtn">Scan for Wi-Fi</button>
           <button class="secondary" id="refreshBtn">Refresh</button>
-          <button class="secondary" id="exportBtn">Export Config</button>
         </div>
-        <div style="margin-top: 12px;">
-          <label class="muted" for="importMode">Import mode</label>
-          <select id="importMode">
-            <option value="merge">Merge</option>
-            <option value="replace">Replace</option>
-          </select>
-        </div>
-        <div style="margin-top: 12px;">
-          <input type="file" id="importFile" accept=".json,application/json">
-        </div>
-        <div style="margin-top: 12px;">
-          <button class="warn" id="importBtn">Import Config</button>
-        </div>
-        <div id="configNotice" class="notice" role="status" aria-live="polite"></div>
+        <p class="hint">Scan after adding a network so the manager can check it immediately.</p>
       </article>
     </section>
 
     <section class="grid">
       <article class="panel">
-        <h2>Runtime Config</h2>
-        <div class="stack">
-          <label>Mode
-            <select id="cfgMode">
-              <option value="manage">manage</option>
-              <option value="observe">observe</option>
-              <option value="disabled">disabled</option>
-            </select>
-          </label>
-          <label>Interface
-            <input id="cfgInterface" placeholder="blank = auto">
-          </label>
-          <label>Scan Interval (sec)
-            <input id="cfgScanInterval" type="number" min="2">
-          </label>
-          <label>Signal Threshold
-            <input id="cfgThreshold" type="number" min="0">
-          </label>
-          <label>Connect Timeout (sec)
-            <input id="cfgConnectTimeout" type="number" min="3">
-          </label>
-          <label>Cooldown (sec)
-            <input id="cfgCooldown" type="number" min="0">
-          </label>
-          <label>Allow Open Networks
-            <select id="cfgAllowOpen">
-              <option value="false">false</option>
-              <option value="true">true</option>
-            </select>
-          </label>
-          <button id="saveConfigBtn">Save Config</button>
-        </div>
-      </article>
-
-      <article class="panel">
-        <h2>Known Profiles</h2>
-        <div class="actions" style="margin-bottom: 12px;">
-          <button id="addProfileBtn">Add Manual SSID</button>
-        </div>
-        <div id="profiles"></div>
-        <p class="hint">Known profiles are the only networks this service will join. Higher priority wins when several known SSIDs are visible.</p>
-      </article>
-    </section>
-
-    <section class="grid">
-      <article class="panel">
-        <h2>Available Networks</h2>
+        <h2>Available Wi-Fi</h2>
         <table>
-          <thead><tr><th>SSID</th><th>Signal</th><th>Security</th><th>State</th><th>Action</th></tr></thead>
+          <thead><tr><th>Name</th><th>Signal</th><th>Security</th><th>State</th><th></th></tr></thead>
           <tbody id="networksTable"></tbody>
         </table>
-        <p class="hint">Use scanned SSIDs to create or update known profiles, then save and trigger a scan. In observe mode the service reports only; in manage mode it may switch.</p>
+        <p class="hint">Select Add, enter the Wi-Fi password, then save.</p>
       </article>
+
       <article class="panel">
-        <h2>Recent Logs</h2>
-        <pre id="logsBox">Loading logs...</pre>
+        <h2>Saved Wi-Fi networks</h2>
+        <div class="actions" style="margin-bottom: 12px;">
+          <button id="addProfileBtn">Add a network manually</button>
+        </div>
+        <div id="profiles"></div>
+        <p class="hint">The manager connects only to networks saved here. “Use first” gives a network the highest priority.</p>
       </article>
     </section>
+
+    <details class="advanced">
+      <summary>Advanced settings and tools</summary>
+      <div class="advanced-content">
+        <section class="grid">
+          <article class="panel">
+            <h2>Manager settings</h2>
+            <div class="stack">
+              <label>Operation
+                <select id="cfgMode">
+                  <option value="manage">Automatic</option>
+                  <option value="observe">Watch only</option>
+                  <option value="disabled">Paused</option>
+                </select>
+              </label>
+              <label>Wi-Fi interface<input id="cfgInterface" placeholder="Leave blank to detect automatically"></label>
+              <label>Scan every (seconds)<input id="cfgScanInterval" type="number" min="2"></label>
+              <label>Signal improvement needed to switch<input id="cfgThreshold" type="number" min="0"></label>
+              <label>Connection timeout (seconds)<input id="cfgConnectTimeout" type="number" min="3"></label>
+              <label>Wait between switches (seconds)<input id="cfgCooldown" type="number" min="0"></label>
+              <label>Allow Wi-Fi without a password
+                <select id="cfgAllowOpen">
+                  <option value="false">No</option>
+                  <option value="true">Yes</option>
+                </select>
+              </label>
+              <button id="saveConfigBtn">Save advanced settings</button>
+            </div>
+          </article>
+          <article class="panel">
+            <h2>System details</h2>
+            <div id="metaBadges"></div>
+            <div class="stack" id="metaFields"></div>
+          </article>
+        </section>
+        <section class="grid">
+          <article class="panel">
+            <h2>Import or export configuration</h2>
+            <div class="stack">
+              <button class="secondary" id="exportBtn">Export safe copy</button>
+              <label>How to import
+                <select id="importMode">
+                  <option value="merge">Add to current settings</option>
+                  <option value="replace">Replace all settings</option>
+                </select>
+              </label>
+              <input type="file" id="importFile" accept=".json,application/json">
+              <button class="warn" id="importBtn">Import file</button>
+            </div>
+          </article>
+          <article class="panel">
+            <h2>Recent logs</h2>
+            <pre id="logsBox">Loading logs...</pre>
+          </article>
+        </section>
+      </div>
+    </details>
   </main>
 
   <div class="dialog-backdrop" id="profileDialogBackdrop" role="presentation">
@@ -397,29 +424,34 @@
       <div class="dialog-header">
         <div>
           <h2 id="profileDialogTitle">Wi-Fi Profile</h2>
-          <p id="profileDialogSubtitle">Create or update a known network profile.</p>
+          <p id="profileDialogSubtitle">Save a Wi-Fi network this computer may use.</p>
         </div>
         <button class="dialog-close" id="profileDialogClose" type="button" aria-label="Close profile editor">×</button>
       </div>
       <div class="dialog-body stack">
-        <label>SSID<input id="dialogSSID" autocomplete="off"></label>
-        <label>ID<input id="dialogID" autocomplete="off"></label>
-        <label>Priority<input id="dialogPriority" type="number" min="0"></label>
-        <label>Connection Name<input id="dialogConnectionName" autocomplete="off" placeholder="blank = SSID"></label>
-        <label>Password<input id="dialogPassword" type="password" autocomplete="new-password"></label>
-        <p class="form-help" id="dialogPasswordHelp">Use this for WPA/WPA2 networks. Stored passwords are never shown back in the UI.</p>
-        <label>Password File<input id="dialogPasswordFile" autocomplete="off" placeholder="/root/.wifi/field.pass"></label>
-        <label>Notes<textarea id="dialogNotes"></textarea></label>
-        <label>Disabled
+        <label>Wi-Fi name (SSID)<input id="dialogSSID" autocomplete="off"></label>
+        <label>Wi-Fi password<input id="dialogPassword" type="password" autocomplete="new-password"></label>
+        <p class="form-help" id="dialogPasswordHelp">Passwords are stored locally and are never shown back in the dashboard.</p>
+        <label>Use this network
           <select id="dialogDisabled">
-            <option value="false">false</option>
-            <option value="true">true</option>
+            <option value="false">Yes</option>
+            <option value="true">No</option>
           </select>
         </label>
+        <details class="advanced">
+          <summary>Advanced network options</summary>
+          <div class="advanced-content stack">
+            <label>Priority<input id="dialogPriority" type="number" min="0"></label>
+            <label>Profile ID<input id="dialogID" autocomplete="off"></label>
+            <label>NetworkManager connection name<input id="dialogConnectionName" autocomplete="off" placeholder="Leave blank to use the SSID"></label>
+            <label>Password file<input id="dialogPasswordFile" autocomplete="off" placeholder="/root/.wifi/field.pass"></label>
+            <label>Notes<textarea id="dialogNotes"></textarea></label>
+          </div>
+        </details>
       </div>
       <div class="dialog-footer">
-        <button id="dialogSaveBtn" type="button">Save Profile</button>
-        <button id="dialogSaveConnectBtn" type="button">Save &amp; Scan Now</button>
+        <button id="dialogSaveBtn" type="button">Save</button>
+        <button id="dialogSaveConnectBtn" type="button">Save and scan</button>
         <button class="secondary" id="dialogCancelBtn" type="button">Cancel</button>
       </div>
     </section>
@@ -553,23 +585,19 @@
       const nmcliPresent = status.system?.nmcli_present;
       const networkManagerActive = status.system?.network_manager_active;
 
-      badges.push(badge(`mode:${mode}`, mode === "manage" ? "good" : "warn"));
-      badges.push(badge(connected ? "connected" : "not-connected", connected ? "good" : "warn"));
+      badges.push(badge(mode === "manage" ? "automatic" : mode === "observe" ? "watch only" : "paused", mode === "manage" ? "good" : "warn"));
+      badges.push(badge(connected ? "connected" : "not connected", connected ? "good" : "warn"));
       if (nmcliPresent === false) badges.push(badge("nmcli missing", "bad"));
       if (networkManagerActive === false) badges.push(badge("NetworkManager inactive", "bad"));
       if (warnings.length) badges.push(badge(`${warnings.length} warning(s)`, "warn"));
       document.getElementById("statusBadges").innerHTML = badges.join("");
 
       const rows = [
-        ["Timestamp", status.timestamp || "n/a"],
-        ["Hostname", status.hostname || "n/a"],
+        ["Last updated", status.timestamp || "n/a"],
         ["Interface", status.interface?.active || status.interface?.requested || "n/a"],
-        ["Current SSID", status.current_connection?.ssid || "n/a"],
+        ["Wi-Fi", status.current_connection?.ssid || "Not connected"],
         ["Signal", (status.current_connection?.signal ?? 0) + "%"],
-        ["Visible Networks", String(status.scan?.available_count ?? 0)],
-        ["Selection", status.selection?.reason || "n/a"],
-        ["Switch Result", status.selection?.switch_result || "n/a"],
-        ["Last Switch", status.selection?.last_switch_at || "n/a"],
+        ["Networks found", String(status.scan?.available_count ?? 0)],
       ];
       if (warnings.length) rows.push(["Warnings", warnings.join(" | ")]);
       document.getElementById("statusFields").innerHTML = rows.map(([k, v]) => `<div class="row"><strong>${escapeHTML(k)}</strong><span>${escapeHTML(v)}</span></div>`).join("");
@@ -610,18 +638,23 @@
               <span>${profileID}${profile.connection_name ? ` · ${escapeHTML(profile.connection_name)}` : ""}</span>
             </div>
             <div class="profile-tools">
-              <button class="secondary" data-edit-profile="${index}" title="Edit profile">Edit</button>
-              <button data-prefer-profile="${index}" title="Make highest priority and scan">Prefer</button>
-              <button class="secondary" data-move="${index}" data-direction="up" title="Raise priority">Up</button>
-              <button class="secondary" data-move="${index}" data-direction="down" title="Lower priority">Down</button>
-              <button class="danger" data-remove="${index}" title="Remove profile">Remove</button>
+              <button class="secondary" data-edit-profile="${index}" title="Edit network">Edit</button>
+              <button data-prefer-profile="${index}" title="Give this network highest priority">Use first</button>
+              <details class="profile-more">
+                <summary>More</summary>
+                <div class="profile-more-actions">
+                  <button class="secondary" data-move="${index}" data-direction="up" title="Raise priority">Priority +</button>
+                  <button class="secondary" data-move="${index}" data-direction="down" title="Lower priority">Priority −</button>
+                  <button class="danger" data-remove="${index}" title="Remove network">Remove</button>
+                </div>
+              </details>
             </div>
           </div>
           <div class="profile-summary">
-            ${badge(`priority ${priority}`, "good")}
+            ${badge(`priority: ${priority}`, "good")}
             ${disabled ? badge("disabled", "warn") : badge("enabled", "good")}
             ${current ? badge("current", "good") : ""}
-            ${badge(`secret:${profileSecretStatus(profile)}`, profileSecretStatus(profile) === "missing" ? "warn" : "")}
+            ${badge(profileSecretStatus(profile) === "stored" ? "password saved" : profileSecretStatus(profile) === "external file" ? "password file" : "no saved password", profileSecretStatus(profile) === "missing" ? "warn" : "")}
           </div>
           ${profile.notes ? `<p class="hint">${escapeHTML(profile.notes)}</p>` : ""}
         </div>
@@ -639,14 +672,14 @@
       document.getElementById("cfgAllowOpen").value = String(Boolean(config.allow_open_networks));
       document.getElementById("profiles").innerHTML = (config.profiles || []).length
         ? (config.profiles || []).map(profileTemplate).join("")
-        : `<div class="profile-empty">No known Wi-Fi profiles yet. Add a manual SSID or add one from scan results.</div>`;
+        : `<div class="profile-empty">No saved Wi-Fi networks yet. Add one from the scan or enter one manually.</div>`;
       document.querySelectorAll("[data-remove]").forEach(btn => btn.addEventListener("click", handleAction(async () => {
         const idx = Number(btn.getAttribute("data-remove"));
         const profile = knownProfiles()[idx];
         if (!profile) return;
-        const ok = window.confirm(`Remove Wi-Fi profile "${profile.ssid || profile.id}"? The manager will stop using this SSID after saving.`);
+        const ok = window.confirm(`Remove saved Wi-Fi network "${profile.ssid || profile.id}"?`);
         if (!ok) return;
-        await mutateProfiles(profiles => profiles.filter((_, index) => index !== idx), { message: "Profile removed." });
+        await mutateProfiles(profiles => profiles.filter((_, index) => index !== idx), { message: "Wi-Fi network removed." });
       })));
       document.querySelectorAll("[data-prefer-profile]").forEach(btn => btn.addEventListener("click", handleAction(async () => {
         const idx = Number(btn.getAttribute("data-prefer-profile"));
@@ -702,7 +735,7 @@
       const maxPriority = profiles.reduce((max, item) => Math.max(max, Number(item.priority || 0)), 0);
       profile.priority = maxPriority + 10;
       profile.disabled = false;
-      await mutateProfiles(() => profiles, { scan: true, message: "Profile preferred and scan requested." });
+      await mutateProfiles(() => profiles, { scan: true, message: "This network will be used first. Scan requested." });
     }
 
     function openProfileDialog({ profile = null, index = null, network = null, prefer = false, source = "manual" } = {}) {
@@ -710,10 +743,10 @@
       const existing = profile || (network?.ssid ? findProfileBySSID(network.ssid) : null);
       const title = network
         ? `${existing ? "Update" : "Add"} ${network.ssid}`
-        : existing ? `Edit ${existing.ssid || existing.id}` : "Add Wi-Fi profile";
+        : existing ? `Edit ${existing.ssid || existing.id}` : "Add Wi-Fi network";
       const subtitle = network
         ? `${network.security || "open"} network · signal ${network.signal ?? "n/a"}%${prefer ? " · will be preferred" : ""}`
-        : "Known profiles are the only SSIDs this service may join.";
+        : "Save the Wi-Fi name and password. Advanced fields are optional.";
 
       state.profileDialog = {
         index,
@@ -748,9 +781,7 @@
       document.getElementById("profileDialogBackdrop").classList.add("open");
       syncDialogIDFromSSID();
       setTimeout(() => {
-        const focusTarget = secured && !existing?.has_inline_password
-          ? document.getElementById("dialogPassword")
-          : document.getElementById("dialogSSID");
+        const focusTarget = document.getElementById("dialogSSID");
         focusTarget?.focus();
       }, 0);
     }
@@ -818,7 +849,7 @@
         return profiles;
       }, {
         scan: connectNow,
-        message: connectNow ? "Profile saved and scan requested." : "Profile saved.",
+        message: connectNow ? "Wi-Fi network saved. Scan requested." : "Wi-Fi network saved.",
       });
       closeProfileDialog();
     }
@@ -833,11 +864,10 @@
           <td>${escapeHTML(net.ssid)}</td>
           <td>${escapeHTML(net.signal)}%</td>
           <td>${escapeHTML(net.security || "open")}</td>
-          <td>${current ? badge("current", "good") : known ? badge("known", "good") : badge("new", "")}</td>
+          <td>${current ? badge("current", "good") : known ? badge("saved", "good") : badge("not saved", "")}</td>
           <td>
             <div class="network-actions">
-              <button class="secondary inline-action" data-add-network="${index}">${known ? "Edit" : "Add"}</button>
-              <button class="inline-action" data-prefer-network="${index}">${known ? "Prefer" : "Add top"}</button>
+              <button class="inline-action" data-add-network="${index}">${known ? "Edit" : "Add"}</button>
             </div>
           </td>
         </tr>
@@ -847,10 +877,6 @@
       document.querySelectorAll("[data-add-network]").forEach(btn => btn.addEventListener("click", () => {
         const net = state.status?.scan?.available_networks?.[Number(btn.getAttribute("data-add-network"))];
         if (net?.ssid) openProfileDialog({ profile: findProfileBySSID(net.ssid), network: net, prefer: false, source: "scan" });
-      }));
-      document.querySelectorAll("[data-prefer-network]").forEach(btn => btn.addEventListener("click", () => {
-        const net = state.status?.scan?.available_networks?.[Number(btn.getAttribute("data-prefer-network"))];
-        if (net?.ssid) openProfileDialog({ profile: findProfileBySSID(net.ssid), network: net, prefer: true, source: "scan" });
       }));
     }
 

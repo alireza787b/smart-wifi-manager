@@ -1,180 +1,174 @@
-# CLI Reference
+# Terminal Command Reference
 
-## `install.sh`
+Run these commands after `sudo ./install.sh`. Use `sudo` because the config and
+dashboard settings are protected system files.
+
+## Wi-Fi networks
+
+List saved networks without showing passwords:
 
 ```bash
-sudo ./install.sh [OPTIONS]
+sudo swm wifi list
 ```
 
-Options:
-
-- `--config PATH`
-- `--status-file PATH`
-- `--state-dir PATH`
-- `--log-file PATH`
-- `--dashboard-listen ADDR`
-- `--dashboard-version VERSION`
-- `--dashboard-auth-user USER`
-- `--dashboard-auth-password PASSWORD`
-- `--dashboard-auth-password-file PATH`
-- `--dashboard-auth-password-stdin`
-- `--dashboard-auth-hash HASH`
-- `--dashboard-auth-prompt`
-- `--dashboard-generate-password`
-- `--dashboard-disable-auth`
-- `--dashboard-open-lab-mode`
-- `--dashboard-api-token TOKEN`
-- `--dashboard-api-token-file PATH`
-- `--dashboard-generate-api-token`
-- `--dashboard-disable-api-token`
-- `--dashboard-ufw-rule`, `--ufw-rule`
-- `--skip-dashboard`
-- `--install-dashboard-only`
-
-Dashboard install behavior:
-
-- tries the matching GitHub release asset first
-- smoke-tests the release asset's password-hash path on the target host before
-  using it for dashboard auth
-- falls back to local source build if the asset is unavailable
-- skips dashboard setup entirely when `--skip-dashboard` is used
-- binds to `127.0.0.1:9080` by default for local demos
-- generates browser Basic Auth automatically when exposed on a non-loopback
-  address and no dashboard auth already exists
-- preserves existing browser auth and machine API token values in
-  `/etc/smart-wifi-manager/dashboard.env` unless explicitly replaced or removed
-- requires `--dashboard-open-lab-mode` for remote no-login/no-token lab demos
-- opens UFW only when explicitly requested with `--dashboard-ufw-rule`
-
-## `configure_smart_wifi_manager.sh`
+Add a secured network. The command asks for a hidden password:
 
 ```bash
-sudo ./configure_smart_wifi_manager.sh [OPTIONS]
+sudo swm wifi add "Office WiFi"
 ```
 
-Options:
-
-- `--config PATH`
-- `--headless`
-- `--import PATH`
-- `--import-mode replace|merge`
-- `--mode manage|observe|disabled`
-- `--interface IFACE`
-- `--scan-interval SEC`
-- `--signal-threshold VALUE`
-- `--cooldown SEC`
-- `--connect-timeout SEC`
-- `--allow-open-networks true|false`
-
-Fleet/operator guidance:
-
-- use `--import PATH --import-mode merge` for additive updates
-- use `--import PATH --import-mode replace` only for authoritative reset
-- prefer `password_file` in imported bundles when the same policy must be
-  distributed to many hosts
-- keep the secret file path stable when rotating credentials
-
-## `smart_wifi_manager.py`
-
-### Run
+Add an open network or use a local password file:
 
 ```bash
-python3 smart_wifi_manager.py run \
-  --config /etc/smart-wifi-manager/config.json \
-  --status-file /run/smart-wifi-manager/status.json \
-  --state-dir /var/lib/smart-wifi-manager \
-  --log-file /var/log/smart-wifi-manager/smart-wifi-manager.log
+sudo swm wifi add "Guest" --open
+sudo swm wifi add "Field" --password-file /root/.wifi/field.pass
 ```
 
-Flags:
+Optional add fields:
 
-- `--once`
-- `--verbose`
-
-### Validate Config
-
-```bash
-python3 smart_wifi_manager.py validate-config --config ./templates/config.json.template
+```text
+--id ID
+--priority NUMBER
+--connection-name NAME
+--notes TEXT
+--open | --password-file PATH | --password-stdin
 ```
 
-### Print Config
+Edit fields directly:
 
 ```bash
-python3 smart_wifi_manager.py print-config --config /etc/smart-wifi-manager/config.json --redacted
+sudo swm wifi edit field --ssid "Field WiFi"
+sudo swm wifi edit field --priority 150
+sudo swm wifi edit field --connection-name "Field connection"
+sudo swm wifi edit field --password-file /root/.wifi/field.pass
+sudo swm wifi edit field --notes "Primary field network"
+sudo swm wifi edit field --clear-password
 ```
 
-### Fleet Profile Control
-
-Profile-control commands use the shared MDS sidecar contract while remaining
-standalone and local-first. They never print raw passwords when `--redacted` or
-summary output is used.
+Change a password without putting it in command history:
 
 ```bash
-python3 smart_wifi_manager.py profile list \
-  --config /etc/smart-wifi-manager/config.json \
-  --status-file /run/smart-wifi-manager/status.json
+sudo swm wifi password field
 ```
 
+Enable, disable, or remove:
+
 ```bash
-python3 smart_wifi_manager.py profile export \
-  --config /etc/smart-wifi-manager/config.json
+sudo swm wifi enable field
+sudo swm wifi disable field
+sudo swm wifi remove field
 ```
 
-Profile export is redacted by default. `--include-secrets` is available only
-for local private backups and should never be used in fleet reports or public
-fixtures.
+`wifi remove` asks for confirmation. Scripts may use `--yes`.
+
+Every Wi-Fi change is validated, saved atomically, and reloaded by the running
+manager. Profile IDs are created automatically from the SSID.
+
+## Raw config
 
 ```bash
-python3 smart_wifi_manager.py profile validate --file ./fleet-wifi.json
+sudo swm config edit
+sudo swm config check
+sudo swm config show
 ```
 
-```bash
-python3 smart_wifi_manager.py profile diff \
-  --config /etc/smart-wifi-manager/config.json \
-  --baseline ./fleet-wifi.json \
-  --mode fleet-merge
+`config edit` opens a temporary JSON copy in `$EDITOR`, validates it, and saves
+only a valid config. `config show` always hides passwords.
+
+Canonical config path:
+
+```text
+/etc/smart-wifi-manager/config.json
 ```
 
-```bash
-python3 smart_wifi_manager.py profile import \
-  --config /etc/smart-wifi-manager/config.json \
-  --file ./fleet-wifi.json \
-  --mode fleet-merge \
-  --dry-run \
-  --output-plan /var/lib/smart-wifi-manager/profile-control/last-plan.json
-```
+## Dashboard
 
 ```bash
-python3 smart_wifi_manager.py profile apply \
-  --config /etc/smart-wifi-manager/config.json \
+sudo swm dashboard status
+sudo swm dashboard on
+sudo swm dashboard expose
+sudo swm dashboard expose --listen 0.0.0.0:9090
+sudo swm dashboard hide
+sudo swm dashboard off
+```
+
+- `on`, `local`, and `hide` bind the dashboard to `127.0.0.1:9080`.
+- `expose` binds to `0.0.0.0:9080` unless `--listen` is supplied.
+- `off` stops the dashboard and disables it at boot. It does not stop Wi-Fi
+  management.
+
+Browser password:
+
+```bash
+sudo swm dashboard password --user admin
+```
+
+Machine API token:
+
+```bash
+sudo swm dashboard token create
+sudo swm dashboard token status
+sudo swm dashboard token rotate
+sudo swm dashboard token remove
+```
+
+## Installer
+
+Normal install:
+
+```bash
+sudo ./install.sh
+```
+
+Useful installer options:
+
+```text
+--skip-dashboard
+--dashboard-listen ADDRESS
+--dashboard-auth-user USER
+--dashboard-auth-prompt
+--dashboard-auth-password-file PATH
+--dashboard-generate-api-token
+--dashboard-api-token-file PATH
+--dashboard-ufw-rule
+--install-dashboard-only
+```
+
+The longer installer authentication options are mainly for unattended imaging
+and upgrades. For daily use, prefer the shorter `swm dashboard` commands.
+
+## Core service commands
+
+These advanced commands are normally used by systemd:
+
+```bash
+swm run --config /etc/smart-wifi-manager/config.json
+swm validate-config --config /etc/smart-wifi-manager/config.json
+swm print-config --config /etc/smart-wifi-manager/config.json --redacted
+swm version
+```
+
+## Fleet profile commands
+
+Fleet operations are separate from normal local Wi-Fi editing:
+
+```bash
+sudo swm profile list
+sudo swm profile export
+sudo swm profile validate --file fleet-wifi.json
+sudo swm profile diff --baseline fleet-wifi.json --mode fleet-merge
+sudo swm profile import --file fleet-wifi.json --mode fleet-merge --dry-run
+```
+
+An import is always dry-run first. Apply the saved plan with the confirmation
+token printed by the dry run:
+
+```bash
+sudo swm profile apply \
   --plan /var/lib/smart-wifi-manager/profile-control/last-plan.json \
-  --confirm CONFIRMATION_TOKEN_FROM_DRY_RUN
+  --confirm CONFIRMATION_TOKEN
 ```
 
-```bash
-python3 smart_wifi_manager.py profile promote \
-  --config /etc/smart-wifi-manager/config.json \
-  --output ./reference-draft.json
-```
-
-Policy modes:
-
-- `observe`: report only; no apply mutation.
-- `local`: node-local profile remains authoritative.
-- `fleet-merge`: apply fleet baseline while preserving local additions.
-- `fleet-strict`: authoritative baseline; advanced/lab use only.
-
-`profile import` requires `--dry-run`. Applying changes requires
-`profile apply` with the confirmation token from the dry-run plan.
-
-## Automation Pattern
-
-For orchestrated fleet use, treat Smart Wi-Fi Manager as a single-host runtime:
-
-1. prepare a non-secret policy bundle
-2. distribute it with your orchestration layer
-3. apply it locally with `configure_smart_wifi_manager.sh`
-4. inspect `/run/smart-wifi-manager/status.json` for the live result
-
-The tool is designed to be automation-friendly, but multi-node rollout and
-approval logic belong in the external fleet system.
+Policy modes are `observe`, `local`, `fleet-merge`, and `fleet-strict`.
+`fleet-strict` may prune local profiles and is intended only for controlled
+advanced rollouts.

@@ -25,18 +25,21 @@ when the surrounding network is trusted.
 
 ## Credential Operations
 
-- Set or rotate the browser password with `sudo ./install.sh
-  --install-dashboard-only --dashboard-auth-user USER --dashboard-auth-prompt`.
+- Set or rotate the browser password with `sudo swm dashboard password --user
+  USER`.
+- Create, inspect, rotate, or remove the machine API token with `sudo swm
+  dashboard token create|status|rotate|remove`. Only one token is active at a
+  time.
+- Stop remote exposure quickly with `sudo swm dashboard hide`, or stop the
+  dashboard with `sudo swm dashboard off`.
 - Headless installs should use `--dashboard-auth-password-file PATH` with a
   root-readable file or `--dashboard-auth-password-stdin`, not a command-line
   password. `--dashboard-auth-password PASSWORD` is available only as a
   non-recommended lab/automation escape hatch.
-- If an operator is locked out, SSH to the node, rerun the installer with a new
-  password, or use `--dashboard-disable-auth` only on an isolated trusted
-  network.
-- Set or rotate the machine API token with `--dashboard-generate-api-token` or
-  `--dashboard-api-token-file PATH`; store the resulting token in the fleet
-  orchestrator secret store, not in git.
+- If an operator is locked out, SSH to the node and run `sudo swm dashboard
+  password --user USER`.
+- Store API tokens in a password manager or orchestrator secret store, not in
+  git.
 
 ## Deferred Hardening
 

@@ -36,6 +36,36 @@ sudo journalctl -u smart-wifi-manager.service -f
 tail -n 200 /var/log/smart-wifi-manager/smart-wifi-manager.log
 ```
 
+## Dashboard cannot be reached from another computer
+
+Check whether it is local-only:
+
+```bash
+sudo swm dashboard status
+```
+
+Allow access from a trusted LAN or VPN with:
+
+```bash
+sudo swm dashboard expose
+```
+
+If UFW is active, also run `sudo ufw allow 9080/tcp`.
+
+## Dashboard password or API token was lost
+
+Create a new browser password:
+
+```bash
+sudo swm dashboard password --user admin
+```
+
+An API token cannot be displayed again. Replace it:
+
+```bash
+sudo swm dashboard token rotate
+```
+
 ## Config saves but behavior does not change
 
 The service reloads config every scan cycle. For immediate confirmation:
@@ -44,7 +74,7 @@ The service reloads config every scan cycle. For immediate confirmation:
 sudo systemctl restart smart-wifi-manager.service
 ```
 
-Or trigger a scan from the dashboard/API.
+Or select **Scan for Wi-Fi** in the dashboard.
 
 ## Secured SSID fails with `key-mgmt` missing
 

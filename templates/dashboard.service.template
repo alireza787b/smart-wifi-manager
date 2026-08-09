@@ -6,8 +6,9 @@ Wants=smart-wifi-manager.service
 
 [Service]
 Type=simple
+Environment=SMART_WIFI_MANAGER_DASHBOARD_LISTEN=127.0.0.1:9080
 EnvironmentFile=-/etc/smart-wifi-manager/dashboard.env
-ExecStart=__SWM_DASHBOARD_BINARY__ --listen __SWM_DASHBOARD_LISTEN__ --config __SWM_CONFIG_PATH__ --status __SWM_STATUS_PATH__ --control-dir __SWM_CONTROL_DIR__ --log-file __SWM_LOG_PATH__
+ExecStart=__SWM_DASHBOARD_BINARY__ --listen ${SMART_WIFI_MANAGER_DASHBOARD_LISTEN} --config __SWM_CONFIG_PATH__ --status __SWM_STATUS_PATH__ --control-dir __SWM_CONTROL_DIR__ --log-file __SWM_LOG_PATH__
 Restart=on-failure
 RestartSec=5
 RuntimeDirectory=smart-wifi-manager

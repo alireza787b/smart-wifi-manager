@@ -1,95 +1,84 @@
-# Board Setup And Dashboard Auth
+# New Board Setup
 
-This guide is for a new Linux companion computer that should run Smart Wi-Fi
-Manager with the optional dashboard.
+This is the shortest safe setup for a new Ubuntu or Raspberry Pi board.
 
-## Recommended Field Setup
-
-1. Create or verify the operator SSH user and sudo policy.
-2. Install NetworkManager, `nmcli`, Python 3, `curl`, and `systemd`.
-3. Clone the repo under a persistent path such as `/opt/smart-wifi-manager`.
-4. Run the installer with browser auth:
+## 1. Install requirements
 
 ```bash
+sudo apt update
+sudo apt install -y network-manager python3 curl
+```
+
+## 2. Install Smart Wi-Fi Manager
+
+```bash
+sudo mkdir -p /opt/smart-wifi-manager
+sudo chown "$USER":"$USER" /opt/smart-wifi-manager
+git clone https://github.com/alireza787b/smart-wifi-manager.git /opt/smart-wifi-manager
 cd /opt/smart-wifi-manager
-sudo git fetch --tags origin
-sudo git checkout -f v2.1.14
-sudo ./install.sh \
-  --dashboard-listen 0.0.0.0:9080 \
-  --dashboard-auth-user admin \
-  --dashboard-auth-prompt \
-  --dashboard-ufw-rule
+sudo ./install.sh
 ```
 
-Use a non-default username for shared or production deployments. Supply the
-actual password out of band; do not paste it into chat, Git, shell history, or
-reports.
+The installer downloads the dashboard binary for the board when available. If
+that download is unavailable, it can build the dashboard when Go is installed.
 
-For noninteractive automation, prefer stdin or a root-readable file:
+## 3. Add Wi-Fi
 
 ```bash
-printf '%s' "$SWM_DASHBOARD_PASSWORD" | sudo ./install.sh \
-  --dashboard-listen 0.0.0.0:9080 \
-  --dashboard-auth-user admin \
-  --dashboard-auth-password-stdin \
-  --dashboard-ufw-rule
+sudo swm wifi add "YOUR_WIFI_NAME"
+sudo swm wifi list
 ```
 
-`--dashboard-auth-password PASSWORD` also exists for constrained lab automation,
-but it can leak through shell history and process listings. Prefer prompt,
-stdin, file, or bcrypt hash.
+Enter the password when asked. Do not put a Wi-Fi password directly on the
+command line.
 
-## Firewall
+## 4. Choose dashboard access
 
-The installer does not change firewall policy unless requested. Add
-`--dashboard-ufw-rule` or `--ufw-rule` to allow the dashboard TCP port when UFW
-is active and the dashboard listens on a non-loopback address.
+Keep it local:
 
-Without that flag, use:
+```bash
+sudo swm dashboard on
+```
+
+Or allow access through a trusted LAN/VPN:
+
+```bash
+sudo swm dashboard expose
+```
+
+The first exposure prints a generated browser password once. Save it. If UFW
+is active, also run:
 
 ```bash
 sudo ufw allow 9080/tcp
 ```
 
-## Release Binaries And Go
-
-Published dashboard binaries are static Go binaries and do not require Go on the
-board. Password hashing uses Go's pure-Go bcrypt implementation and does not
-require CGO at runtime.
-
-The installer falls back to building from local source only when the release
-asset is unavailable or invalid. If you rely on that fallback, install Go in a
-persistent path such as `/opt/go` or through the OS package manager. Do not
-depend on a toolchain under `/tmp`; many boards mount `/tmp` as tmpfs.
-
-Release maintainers should build assets with:
+Check everything:
 
 ```bash
-./scripts/build_release_assets.sh
+sudo swm dashboard status
+sudo systemctl status smart-wifi-manager --no-pager
 ```
 
-The build script uses `CGO_ENABLED=0` and smoke-tests password hashing on the
-host architecture.
+## 5. Create an API token only if needed
 
-## Verify
+Browser users do not need an API token. Create one only for a script or fleet
+tool:
 
 ```bash
-systemctl is-active smart-wifi-manager smart-wifi-manager-dashboard
-/opt/smart-wifi-manager/build/smart-wifi-manager-dashboard --version
-curl -u admin http://127.0.0.1:9080/api/meta
-./scripts/check_dashboard_version.sh
+sudo swm dashboard token create
 ```
 
-Remote mutation from the browser requires dashboard login plus the bundled
-CSRF header. Machine clients should use `SMART_WIFI_MANAGER_API_TOKEN`.
+Store the printed token in your secret store. Rotate it with
+`sudo swm dashboard token rotate` if it is lost or exposed.
 
-## Drift Checks
-
-Run the version check locally, from cron, or from fleet orchestration:
+## Updating
 
 ```bash
-/opt/smart-wifi-manager/scripts/check_dashboard_version.sh 2.1.14
+cd /opt/smart-wifi-manager
+git pull --ff-only
+sudo ./install.sh
 ```
 
-MDS Fleet Ops also reports installed sidecar versions and sidecar profile drift
-for enrolled boards.
+The installer keeps the existing Wi-Fi config and dashboard credentials unless
+you explicitly replace them.
