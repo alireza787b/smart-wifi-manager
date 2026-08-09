@@ -486,6 +486,39 @@ def test_wifi_cli_open_network_and_remove(tmp_path, capsys):
     assert load_config(config_path)["profiles"] == []
 
 
+def test_swm_help_lists_wifi_workflows(capsys):
+    assert main(["help", "wifi"]) == 0
+
+    output = capsys.readouterr().out
+    for command in ("wifi list", "wifi add", "wifi edit", "wifi modify", "wifi password", "wifi disable", "wifi enable", "wifi remove"):
+        assert command in output
+
+
+def test_swm_nested_help_shows_add_options(capsys):
+    assert main(["help", "wifi", "add"]) == 0
+
+    output = capsys.readouterr().out
+    assert "--open" in output
+    assert "--password-file" in output
+    assert "--password-stdin" in output
+
+
+def test_wifi_modify_alias_updates_profile(tmp_path, capsys):
+    config_path = tmp_path / "config.json"
+    state_dir = tmp_path / "state"
+    config = smart_wifi_manager.default_config()
+    config["profiles"] = [{"id": "field", "ssid": "Field", "priority": 100}]
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    assert main([
+        "wifi", "modify", "field", "--priority", "130",
+        "--config", str(config_path), "--state-dir", str(state_dir),
+    ]) == 0
+    capsys.readouterr()
+
+    assert load_config(config_path)["profiles"][0]["priority"] == 130
+
+
 def test_dashboard_env_round_trip_keeps_secrets_private(tmp_path):
     env_path = tmp_path / "dashboard.env"
     values = {

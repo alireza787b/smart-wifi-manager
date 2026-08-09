@@ -21,6 +21,15 @@ The installer adds the short `swm` command and starts the Wi-Fi manager. The
 dashboard is installed at `http://127.0.0.1:9080`, where only this computer can
 reach it.
 
+See all commands or get help for one command:
+
+```bash
+swm help
+swm help wifi
+swm help wifi add
+swm help dashboard
+```
+
 ## Add your first Wi-Fi network
 
 ```bash

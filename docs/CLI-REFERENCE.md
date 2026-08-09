@@ -3,6 +3,19 @@
 Run these commands after `sudo ./install.sh`. Use `sudo` because the config and
 dashboard settings are protected system files.
 
+## Built-in help
+
+```bash
+swm help
+swm help wifi
+swm help wifi add
+swm help wifi modify
+swm help dashboard token
+```
+
+`swm help wifi` includes copy-paste examples for listing, adding, modifying,
+changing passwords, enabling, disabling, and removing Wi-Fi networks.
+
 ## Wi-Fi networks
 
 List saved networks without showing passwords:
@@ -43,6 +56,12 @@ sudo swm wifi edit field --connection-name "Field connection"
 sudo swm wifi edit field --password-file /root/.wifi/field.pass
 sudo swm wifi edit field --notes "Primary field network"
 sudo swm wifi edit field --clear-password
+```
+
+`modify` is an alias for `edit`:
+
+```bash
+sudo swm wifi modify field --priority 150
 ```
 
 Change a password without putting it in command history:

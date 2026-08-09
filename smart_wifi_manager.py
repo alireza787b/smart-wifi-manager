@@ -1204,6 +1204,23 @@ def dashboard_password_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def print_command_help(parser: argparse.ArgumentParser, path: list[str]) -> int:
+    current = parser
+    for part in path:
+        subparser_action = next(
+            (action for action in current._actions if isinstance(action, argparse._SubParsersAction)),
+            None,
+        )
+        if subparser_action is None or part not in subparser_action.choices:
+            location = " ".join(path[: path.index(part)]) or "swm"
+            choices = sorted(set(subparser_action.choices)) if subparser_action else []
+            suffix = f" Available commands: {', '.join(choices)}" if choices else ""
+            raise ValueError(f"Unknown help topic {part!r} after {location}.{suffix}")
+        current = subparser_action.choices[part]
+    current.print_help()
+    return 0
+
+
 def _print_payload(payload: dict[str, Any]) -> int:
     print(json.dumps(payload, indent=2, sort_keys=True))
     return 0
@@ -1292,10 +1309,36 @@ def profile_promote_command(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Smart Wi-Fi Manager")
+    parser = argparse.ArgumentParser(
+        prog="swm",
+        description="Smart Wi-Fi Manager",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Get detailed help:
+  swm help wifi
+  swm help wifi add
+  swm help dashboard
+  swm help dashboard token""",
+    )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    wifi_parser = subparsers.add_parser("wifi", help="Add and manage saved Wi-Fi networks")
+    wifi_parser = subparsers.add_parser(
+        "wifi",
+        help="Add and manage saved Wi-Fi networks",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Common examples:
+  sudo swm wifi list
+  sudo swm wifi add "Office WiFi"
+  sudo swm wifi add "Guest" --open
+  sudo swm wifi edit "Office WiFi" --ssid "Office New"
+  sudo swm wifi modify "Office New" --priority 120
+  sudo swm wifi password "Office New"
+  sudo swm wifi disable "Office New"
+  sudo swm wifi enable "Office New"
+  sudo swm wifi remove "Office New"
+
+Use a profile ID or exact Wi-Fi name wherever PROFILE is requested.
+Passwords are requested in a hidden prompt and are never shown by `wifi list`.""",
+    )
     wifi_subparsers = wifi_parser.add_subparsers(dest="wifi_command", required=True)
 
     wifi_list_parser = wifi_subparsers.add_parser("list", help="List saved Wi-Fi networks")
@@ -1315,7 +1358,11 @@ def build_parser() -> argparse.ArgumentParser:
     wifi_add_secret_group.add_argument("--password-file", help="Read the password from this file at runtime")
     wifi_add_secret_group.add_argument("--password-stdin", action="store_true", help="Read the password from stdin")
 
-    wifi_edit_parser = wifi_subparsers.add_parser("edit", help="Change fields on a saved Wi-Fi network")
+    wifi_edit_parser = wifi_subparsers.add_parser(
+        "edit",
+        aliases=["modify"],
+        help="Edit or modify a saved Wi-Fi network",
+    )
     wifi_edit_parser.add_argument("profile", help="Profile id or SSID")
     wifi_edit_parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
     wifi_edit_parser.add_argument("--state-dir", default=str(DEFAULT_STATE_DIR))
@@ -1382,6 +1429,9 @@ def build_parser() -> argparse.ArgumentParser:
     dashboard_password_parser = dashboard_subparsers.add_parser("password", help="Set the browser login password")
     dashboard_password_parser.add_argument("--user", default="admin")
     dashboard_password_parser.add_argument("--password-stdin", action="store_true", help="Read the password from stdin")
+
+    help_parser = subparsers.add_parser("help", help="Show help for any command")
+    help_parser.add_argument("path", nargs="*", metavar="COMMAND", help="Command path, for example: wifi add")
 
     run_parser = subparsers.add_parser("run", help="Internal: run the Wi-Fi manager service")
     run_parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
@@ -1452,6 +1502,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"smart-wifi-manager {VERSION}")
         return 0
 
+    if args.command == "help":
+        return print_command_help(parser, args.path)
+
     config_path = Path(getattr(args, "config", DEFAULT_CONFIG_PATH))
 
     if args.command == "validate-config":
@@ -1467,7 +1520,7 @@ def main(argv: list[str] | None = None) -> int:
             return wifi_list_command(args)
         if args.wifi_command == "add":
             return wifi_add_command(args)
-        if args.wifi_command == "edit":
+        if args.wifi_command in {"edit", "modify"}:
             return wifi_edit_command(args)
         if args.wifi_command == "password":
             return wifi_password_command(args)
