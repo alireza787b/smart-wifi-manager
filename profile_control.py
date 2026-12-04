@@ -10,11 +10,12 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from private_files import write_private_text
 
 
 SCHEMA = "mds.sidecar_profile.v1"
@@ -330,12 +331,7 @@ def redacted_plan(plan: dict[str, Any]) -> dict[str, Any]:
 
 
 def save_plan(path: Path, plan: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data = json.dumps(plan, indent=2, sort_keys=True) + "\n"
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
-    tmp_path.write_text(data, encoding="utf-8")
-    os.chmod(tmp_path, 0o600)
-    os.replace(tmp_path, path)
+    write_private_text(path, json.dumps(plan, indent=2, sort_keys=True) + "\n")
 
 
 def apply_plan_file(plan_path: Path, config_path: Path, *, confirm: str) -> dict[str, Any]:
@@ -361,11 +357,7 @@ def apply_plan_file(plan_path: Path, config_path: Path, *, confirm: str) -> dict
 
 
 def save_config(path: Path, config: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
-    tmp_path.write_text(json.dumps(config, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.chmod(tmp_path, 0o600)
-    os.replace(tmp_path, path)
+    write_private_text(path, json.dumps(config, indent=2, sort_keys=True) + "\n")
 
 
 def validate_bundle(config: dict[str, Any]) -> dict[str, Any]:

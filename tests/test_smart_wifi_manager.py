@@ -2,16 +2,84 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import subprocess
 from argparse import Namespace
 from io import StringIO
 from pathlib import Path
 
+import pytest
+
+import private_files
 import smart_wifi_manager
 from smart_wifi_manager import choose_target_profile, connect_profile, load_config, main, redacted_config
 from profile_control import dry_run_plan, profile_diff, profile_summary, validate_bundle
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_private_candidate_mode_and_cleanup_on_failed_replace(tmp_path, monkeypatch):
+    config_path = tmp_path / "config.json"
+    config_path.write_text("original")
+
+    def fail_replace(candidate, destination):
+        assert candidate.parent == destination.parent == tmp_path
+        assert candidate.stat().st_mode & 0o777 == 0o600
+        assert candidate.read_text() == "synthetic credential"
+        assert destination.read_text() == "original"
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(private_files.os, "replace", fail_replace)
+    old_umask = os.umask(0)
+    try:
+        with pytest.raises(OSError, match="replace failed"):
+            private_files.write_private_text(config_path, "synthetic credential")
+    finally:
+        os.umask(old_umask)
+
+    assert list(tmp_path.iterdir()) == [config_path]
+    assert config_path.read_text() == "original"
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="configuration helper requires root")
+def test_configure_helper_saves_private_and_discards_invalid_config(tmp_path):
+    config_path = tmp_path / "config.json"
+    config_path.write_text('{"profiles":[{"ssid":"Synthetic","password":"sample-only"}]}')
+    config_path.chmod(0o644)
+    restart_log = tmp_path / "restart"
+    systemctl = tmp_path / "systemctl"
+    systemctl.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$SWM_TEST_RESTART_LOG"\n')
+    systemctl.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "SWM_TEST_RESTART_LOG": str(restart_log),
+    }
+    args = [
+        "bash", str(REPO_ROOT / "configure_smart_wifi_manager.sh"),
+        "--config", str(config_path), "--headless", "--mode",
+    ]
+
+    subprocess.run([*args, "observe"], check=True, env=env, umask=0)
+
+    saved = config_path.read_bytes()
+    assert json.loads(saved) == {
+        "mode": "observe",
+        "profiles": [{"ssid": "Synthetic", "password": "sample-only"}],
+    }
+    assert config_path.stat().st_mode & 0o777 == 0o600
+    expected_restart = "restart smart-wifi-manager.service\n"
+    assert restart_log.read_text() == expected_restart
+
+    result = subprocess.run([*args, "invalid"], capture_output=True, env=env, umask=0)
+
+    assert result.returncode != 0
+    assert b"Unsupported mode" in result.stderr
+    assert config_path.read_bytes() == saved
+    assert config_path.stat().st_mode & 0o777 == 0o600
+    assert restart_log.read_text() == expected_restart
+    assert set(tmp_path.iterdir()) == {config_path, restart_log, systemctl}
 
 
 def test_load_config_normalizes_and_sorts_profiles(tmp_path):
@@ -346,9 +414,12 @@ def test_profile_cli_import_apply_roundtrip(tmp_path, capsys):
     plan_path = tmp_path / "plan.json"
     state_dir = tmp_path / "state"
     config_path.write_text(
-        json.dumps({"version": 1, "mode": "manage", "profiles": [{"id": "local", "ssid": "Local", "priority": 10}]}),
+        json.dumps({"version": 1, "mode": "manage", "profiles": [
+            {"id": "local", "ssid": "Local", "priority": 10, "password": "sample-only"},
+        ]}),
         encoding="utf-8",
     )
+    config_path.chmod(0o644)
     baseline_path.write_text(
         json.dumps({"version": 1, "mode": "manage", "profiles": [{"id": "fleet", "ssid": "Fleet", "priority": 100}]}),
         encoding="utf-8",
@@ -372,7 +443,8 @@ def test_profile_cli_import_apply_roundtrip(tmp_path, capsys):
     out = json.loads(capsys.readouterr().out)
     token = out["confirmation_token"]
     assert out["diff"]["changes"]["preserve_local"] == ["local"]
-    assert plan_path.exists()
+    assert plan_path.stat().st_mode & 0o777 == 0o600
+    assert json.loads(plan_path.read_text())["candidate_config"]["profiles"][1]["password"] == "sample-only"
 
     assert main([
         "profile",
@@ -390,6 +462,7 @@ def test_profile_cli_import_apply_roundtrip(tmp_path, capsys):
     updated = load_config(config_path)
     assert applied["applied"] is True
     assert {profile["id"] for profile in updated["profiles"]} == {"fleet", "local"}
+    assert config_path.stat().st_mode & 0o777 == 0o600
     assert (state_dir / "audit" / "profile-control.jsonl").exists()
 
 

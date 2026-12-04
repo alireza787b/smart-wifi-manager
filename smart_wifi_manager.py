@@ -28,6 +28,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
+from private_files import write_private_text
 from profile_control import (
     apply_plan_file,
     dry_run_plan,
@@ -160,7 +161,10 @@ def load_config(path: Path, *, for_comparison: bool = False) -> dict[str, Any]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise ValueError(f"Configuration file {path} must contain a JSON object")
+    return normalize_config(payload, for_comparison=for_comparison)
 
+
+def normalize_config(payload: dict[str, Any], *, for_comparison: bool = False) -> dict[str, Any]:
     config = default_config()
     config.update(payload)
     config["mode"] = normalize_mode(config.get("mode"))
@@ -749,16 +753,8 @@ def print_json(path: Path, redacted: bool = False) -> int:
 
 def save_config(config_path: Path, config: dict[str, Any], state_dir: Path = DEFAULT_STATE_DIR) -> None:
     """Validate and atomically save an operator-edited config."""
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as handle:
-        candidate_path = Path(handle.name)
-        handle.write(json.dumps(config, indent=2, sort_keys=True) + "\n")
-    try:
-        normalized = load_config(candidate_path)
-    finally:
-        candidate_path.unlink(missing_ok=True)
-    atomic_write_json(config_path, normalized)
-    os.chmod(config_path, 0o600)
+    normalized = normalize_config(config)
+    write_private_text(config_path, json.dumps(normalized, indent=2, sort_keys=True) + "\n")
     control_dir = state_dir / DEFAULT_CONTROL_DIR_NAME
     control_dir.mkdir(parents=True, exist_ok=True)
     (control_dir / DEFAULT_RELOAD_TRIGGER_FILE).touch(mode=0o600, exist_ok=True)
@@ -1008,7 +1004,6 @@ def dashboard_env_quote(value: str) -> str:
 
 
 def write_dashboard_env(path: Path, values: dict[str, str]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     preferred_order = (
         DASHBOARD_LISTEN_ENV,
         DASHBOARD_USER_ENV,
@@ -1023,10 +1018,7 @@ def write_dashboard_env(path: Path, values: dict[str, str]) -> None:
         "# Managed by install.sh and the swm command.",
     ]
     lines.extend(f"{key}={dashboard_env_quote(values[key])}" for key in ordered_keys if values[key] != "")
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
-    tmp_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    os.chmod(tmp_path, 0o600)
-    os.replace(tmp_path, path)
+    write_private_text(path, "\n".join(lines) + "\n")
 
 
 def dashboard_listen_is_loopback(listen: str) -> bool:

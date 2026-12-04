@@ -404,7 +404,8 @@ ensure_core_paths() {
         install -m 600 "$INSTALL_DIR/templates/config.json.template" "$CONFIG_PATH"
         log_success "Created default config at $CONFIG_PATH"
     else
-        log_info "Config already exists at $CONFIG_PATH"
+        chmod 600 "$CONFIG_PATH"
+        log_info "Kept existing config at $CONFIG_PATH"
     fi
 }
 

@@ -84,7 +84,6 @@ fi
 
 python3 - "$SCRIPT_DIR" "$CONFIG_PATH" "$IMPORT_PATH" "$IMPORT_MODE" "$MODE_VALUE" "$INTERFACE_VALUE" "$SCAN_INTERVAL_VALUE" "$SIGNAL_THRESHOLD_VALUE" "$COOLDOWN_VALUE" "$CONNECT_TIMEOUT_VALUE" "$ALLOW_OPEN_NETWORKS_VALUE" <<'PY'
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -101,7 +100,8 @@ connect_timeout = sys.argv[10].strip()
 allow_open = sys.argv[11].strip().lower()
 
 sys.path.insert(0, str(script_dir))
-from smart_wifi_manager import load_config
+from private_files import write_private_text
+from smart_wifi_manager import normalize_config
 
 with config_path.open(encoding="utf-8") as handle:
     config = json.load(handle)
@@ -140,10 +140,10 @@ if connect_timeout:
 if allow_open in {"true", "false"}:
     config["allow_open_networks"] = allow_open == "true"
 
-tmp_path = config_path.with_suffix(".tmp")
-tmp_path.write_text(json.dumps(config, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-load_config(tmp_path)
-os.replace(tmp_path, config_path)
+if not isinstance(config, dict):
+    raise ValueError(f"Configuration file {config_path} must contain a JSON object")
+normalize_config(config)
+write_private_text(config_path, json.dumps(config, indent=2, sort_keys=True) + "\n")
 PY
 
 log_info "Updated $CONFIG_PATH"

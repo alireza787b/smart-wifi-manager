@@ -181,6 +181,8 @@ sudo swm profile diff --baseline fleet-wifi.json --mode fleet-merge
 sudo swm profile import --file fleet-wifi.json --mode fleet-merge --dry-run
 ```
 
+The installer keeps the saved Wi-Fi configuration readable and writable only by its owner (0600). Installation and settings edits preserve that protection.
+
 A public export can be compared on another installation. The comparison uses the reported password storage method (stored, external file or missing). The export carries no usable password.
 
 
