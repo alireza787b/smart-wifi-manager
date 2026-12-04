@@ -144,7 +144,7 @@ and tools** for:
 - config import/export;
 - recent logs.
 
-An exported config hides passwords by default.
+An exported config hides passwords by default. When you compare a saved network with a public CLI export using `swm profile diff`, the result compares the network settings and the reported password storage method. Matching storage methods cannot confirm that two passwords are identical.
 
 ## API endpoints
 

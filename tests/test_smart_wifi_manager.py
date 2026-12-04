@@ -408,6 +408,32 @@ def test_profile_cli_export_redacts_by_default(tmp_path, capsys):
     assert "secret-value" not in json.dumps(exported)
 
 
+def test_profile_diff_reads_public_export_without_materializing_credentials(tmp_path, capsys):
+    inline = {"password": "sample-only"}
+    external = {"password_file": "/example/private-file"}
+    for credentials in (inline, external, {**inline, **external}, {}):
+        private = tmp_path / "source.json"
+        public = tmp_path / "public.json"
+        network = {"id": "demo", "ssid": "Demo", "priority": 20, "disabled": True}
+        private.write_text(json.dumps({"profiles": [{**network, **credentials}]}))
+        assert main(["profile", "export", "--config", str(private)]) == 0
+        exported = capsys.readouterr().out
+        assert all(value not in exported for value in credentials.values())
+        public.write_text(exported)
+        compare = ["profile", "diff", "--config", str(private), "--baseline", str(public)]
+        assert main(compare) == 0
+        same = json.loads(capsys.readouterr().out)
+        assert same["drift_state"] == "in_sync"
+        assert same["baseline_hash"] == same["local_hash"]
+        # Loading the same export as installed settings still yields no credential.
+        loaded = load_config(public)["profiles"][0]
+        assert not loaded["password"] and not loaded["password_file"]
+        assert "secret_status" not in loaded and "has_inline_password" not in loaded
+        private.write_text(json.dumps({"profiles": [{**network, **credentials, "priority": 30}]}))
+        assert main(compare) == 0
+        assert json.loads(capsys.readouterr().out)["changes"]["update_from_baseline"] == ["demo"]
+
+
 def test_profile_cli_export_redacts_extra_secret_fields(tmp_path, capsys):
     config_path = tmp_path / "config.json"
     config_path.write_text(

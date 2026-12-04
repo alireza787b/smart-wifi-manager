@@ -60,9 +60,12 @@ def _normalized_profile_id(profile: dict[str, Any]) -> str:
 def secret_status(profile: dict[str, Any]) -> str:
     if str(profile.get("password_file") or "").strip():
         return "external file"
-    if profile.get("has_inline_password") or str(profile.get("password") or ""):
+    if str(profile.get("password") or ""):
         return "stored"
-    return "missing"
+    reported = profile.get("secret_status")
+    if reported in ("external file", "stored"):
+        return reported
+    return "stored" if profile.get("has_inline_password") else "missing"
 
 
 def dominant_secret_status(profiles: list[dict[str, Any]]) -> str:

@@ -36,6 +36,7 @@ from profile_control import (
     promote_reference_draft,
     redacted_plan,
     save_plan,
+    secret_status,
     validate_bundle,
     write_audit_entry,
 )
@@ -152,7 +153,7 @@ def default_config() -> dict[str, Any]:
     }
 
 
-def load_config(path: Path) -> dict[str, Any]:
+def load_config(path: Path, *, for_comparison: bool = False) -> dict[str, Any]:
     if not path.exists():
         raise FileNotFoundError(f"Configuration file not found: {path}")
 
@@ -180,6 +181,9 @@ def load_config(path: Path) -> dict[str, Any]:
         if not isinstance(raw_profile, dict):
             raise ValueError(f"profiles[{index}] must be an object")
         profile = sanitize_profile(raw_profile, index)
+        if for_comparison:
+            # A public export describes credential storage without carrying the credential.
+            profile["secret_status"] = secret_status(raw_profile)
         if profile["id"] in seen_ids:
             raise ValueError(f"Duplicate profile id: {profile['id']}")
         seen_ids.add(profile["id"])
@@ -1253,7 +1257,7 @@ def profile_validate_command(args: argparse.Namespace) -> int:
 
 def profile_diff_command(args: argparse.Namespace) -> int:
     local_config = load_config(Path(args.config))
-    baseline_config = load_config(Path(args.baseline))
+    baseline_config = load_config(Path(args.baseline), for_comparison=True)
     return _print_payload(profile_diff(local_config, baseline_config, mode=args.mode))
 
 

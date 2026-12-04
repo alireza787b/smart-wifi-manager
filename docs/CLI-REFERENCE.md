@@ -181,6 +181,9 @@ sudo swm profile diff --baseline fleet-wifi.json --mode fleet-merge
 sudo swm profile import --file fleet-wifi.json --mode fleet-merge --dry-run
 ```
 
+A public export can be compared on another installation. The comparison uses the reported password storage method (stored, external file or missing). The export carries no usable password.
+
+
 An import is always dry-run first. Apply the saved plan with the confirmation
 token printed by the dry run:
 
