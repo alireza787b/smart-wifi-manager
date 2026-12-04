@@ -18,6 +18,13 @@ sudo swm dashboard on
 sudo swm dashboard status
 ```
 
+If installation reports **Dashboard update incomplete**, the previous dashboard may still be serving.
+From the same release checkout, retry the dashboard install with the same version and access options:
+
+```bash
+sudo ./install.sh --install-dashboard-only --dashboard-version YOUR_RELEASE_TAG
+```
+
 ## Allow access from your LAN or VPN
 
 ```bash

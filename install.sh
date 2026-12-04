@@ -420,7 +420,7 @@ build_dashboard_from_source() {
     (
         cd "$INSTALL_DIR/dashboard"
         env CGO_ENABLED=0 go build -o "$DASHBOARD_BINARY_PATH" ./cmd
-    )
+    ) || return 1
     chmod +x "$DASHBOARD_BINARY_PATH"
     if ! dashboard_binary_can_hash "$DASHBOARD_BINARY_PATH"; then
         log_error "Local dashboard build completed but password hashing failed."
@@ -448,14 +448,14 @@ install_core_service() {
 
 install_dashboard_service() {
     ensure_dashboard_binary || return 1
-    install_dashboard_auth_env
+    install_dashboard_auth_env || return 1
 
-    render_template "$INSTALL_DIR/templates/dashboard.service.template" "$DASHBOARD_SERVICE_FILE"
-    chmod 644 "$DASHBOARD_SERVICE_FILE"
-    systemctl daemon-reload
-    systemctl enable smart-wifi-manager-dashboard.service >/dev/null 2>&1
-    systemctl restart smart-wifi-manager-dashboard.service
-    maybe_configure_dashboard_ufw
+    render_template "$INSTALL_DIR/templates/dashboard.service.template" "$DASHBOARD_SERVICE_FILE" || return 1
+    chmod 644 "$DASHBOARD_SERVICE_FILE" || return 1
+    systemctl daemon-reload || return 1
+    systemctl enable smart-wifi-manager-dashboard.service >/dev/null 2>&1 || return 1
+    systemctl restart smart-wifi-manager-dashboard.service || return 1
+    maybe_configure_dashboard_ufw || return 1
     log_success "smart-wifi-manager-dashboard.service installed and restarted"
 }
 
@@ -629,7 +629,10 @@ ensure_core_paths
 install_core_service
 
 if [[ "$SKIP_DASHBOARD" != "true" ]]; then
-    install_dashboard_service || log_warn "Dashboard installation skipped."
+    if ! install_dashboard_service; then
+        log_warn "Core installed. Dashboard update incomplete. Retry with --install-dashboard-only."
+        exit 0
+    fi
 fi
 
 log_success "Installation complete."
