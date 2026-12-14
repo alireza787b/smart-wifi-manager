@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -178,6 +179,55 @@ func TestProfileApplyAcceptsConfirmationTokenAlias(t *testing.T) {
 	serveLocal(server, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestProfileReviewBindsPrivateEditToCurrentFile(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "config.json")
+	initial := []byte(`{"profiles":[{"id":"field","ssid":"Field","password":"initial-key"}]}`)
+	if err := os.WriteFile(path, initial, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer(Options{ConfigPath: path})
+	review := func(password string) map[string]string {
+		t.Helper()
+		body := fmt.Sprintf(`{"dry_run":true,"mode":"fleet-merge","baseline":{"profiles":[{"id":"field","ssid":"Field","password":%q}]}}`, password)
+		rec := httptest.NewRecorder()
+		serveLocal(server, rec, httptest.NewRequest(http.MethodPost, "/api/v1/profiles/import", bytes.NewBufferString(body)))
+		if rec.Code != http.StatusOK || bytes.Contains(rec.Body.Bytes(), []byte(password)) {
+			t.Fatalf("unexpected review status %d or private credential in response", rec.Code)
+		}
+		var plan struct {
+			ID    string `json:"dry_run_id"`
+			Token string `json:"confirmation_token"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &plan); err != nil {
+			t.Fatal(err)
+		}
+		return map[string]string{"id": plan.ID, "token": plan.Token}
+	}
+	apply := func(plan map[string]string, expected int) {
+		t.Helper()
+		body := fmt.Sprintf(`{"dry_run_id":%q,"confirmation":{"token":%q,"acknowledged_risks":true}}`, plan["id"], plan["token"])
+		rec := httptest.NewRecorder()
+		serveLocal(server, rec, httptest.NewRequest(http.MethodPost, "/api/v1/profiles/apply", bytes.NewBufferString(body)))
+		if rec.Code != expected {
+			t.Fatalf("expected %d, got %d: %s", expected, rec.Code, rec.Body.String())
+		}
+	}
+	first := review("first-new-key")
+	second := review("other-new-key")
+	if first["id"] == second["id"] {
+		t.Fatal("password-only edits share a review ID")
+	}
+	apply(first, http.StatusOK)
+	apply(first, http.StatusNotFound)
+	apply(second, http.StatusConflict)
+	result, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(result, []byte("first-new-key")) || bytes.Contains(result, []byte("other-new-key")) {
+		t.Fatalf("saved file differs from the accepted review: %v", err)
 	}
 }
 

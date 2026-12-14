@@ -31,7 +31,13 @@ type Options struct {
 type Server struct {
 	options Options
 	mu      sync.Mutex
-	plans   map[string]map[string]any
+	plans   map[string]profileReview
+}
+
+type profileReview struct {
+	plan     map[string]any
+	revision string
+	expires  time.Time
 }
 
 const (
@@ -50,7 +56,7 @@ var (
 )
 
 func NewServer(options Options) *Server {
-	return &Server{options: options, plans: map[string]map[string]any{}}
+	return &Server{options: options, plans: map[string]profileReview{}}
 }
 
 func (s *Server) Router() http.Handler {
@@ -243,6 +249,8 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		if !requireMutationAccess(w, r) {
 			return
 		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		existing, err := config.Load(s.options.ConfigPath)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -281,6 +289,8 @@ func (s *Server) handleConfigImport(w http.ResponseWriter, r *http.Request) {
 	if !requireMutationAccess(w, r) {
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	existing, err := config.Load(s.options.ConfigPath)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -440,7 +450,7 @@ func (s *Server) handleProfileImport(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "profile import requires dry_run=true; use apply with confirmation"})
 		return
 	}
-	local, err := config.Load(s.options.ConfigPath)
+	local, revision, err := config.LoadSnapshot(s.options.ConfigPath)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -452,7 +462,13 @@ func (s *Server) handleProfileImport(w http.ResponseWriter, r *http.Request) {
 	}
 	dryRunID, _ := plan["dry_run_id"].(string)
 	s.mu.Lock()
-	s.plans[dryRunID] = plan
+	now := time.Now()
+	for id, review := range s.plans {
+		if !now.Before(review.expires) {
+			delete(s.plans, id)
+		}
+	}
+	s.plans[dryRunID] = profileReview{plan: plan, revision: revision, expires: now.Add(5 * time.Minute)}
 	s.mu.Unlock()
 	s.audit("profile-import-dry-run", map[string]any{"dry_run_id": dryRunID, "mode": req.Mode})
 	writeJSON(w, http.StatusOK, config.RedactedPlan(plan))
@@ -487,12 +503,14 @@ func (s *Server) handleProfileApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	plan := s.plans[req.DryRunID]
-	s.mu.Unlock()
-	if plan == nil {
+	defer s.mu.Unlock()
+	review, ok := s.plans[req.DryRunID]
+	if !ok || !time.Now().Before(review.expires) {
+		delete(s.plans, req.DryRunID)
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "dry-run plan not found"})
 		return
 	}
+	plan := review.plan
 	confirmationToken := req.Confirmation.Token
 	if confirmationToken == "" {
 		confirmationToken = req.Confirmation.ConfirmationToken
@@ -512,6 +530,16 @@ func (s *Server) handleProfileApply(w http.ResponseWriter, r *http.Request) {
 	candidate, ok := plan["candidate_config"].(config.Config)
 	if !ok {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "dry-run plan missing candidate config"})
+		return
+	}
+	delete(s.plans, req.DryRunID)
+	_, currentRevision, err := config.LoadSnapshot(s.options.ConfigPath)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if currentRevision != review.revision {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "Wi-Fi settings changed. Review again."})
 		return
 	}
 	if err := config.Save(s.options.ConfigPath, candidate); err != nil {

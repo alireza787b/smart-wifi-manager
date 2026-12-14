@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -269,21 +270,16 @@ func DryRunPlan(local Config, baseline Config, mode string, includeCandidate boo
 	if err != nil {
 		return nil, err
 	}
-	seed := map[string]any{
-		"mode":      mode,
-		"local":     SanitizedHash(local),
-		"baseline":  SanitizedHash(baseline),
-		"candidate": SanitizedHash(candidate),
-		"created":   time.Now().Unix(),
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return nil, err
 	}
-	seedData, _ := json.Marshal(seed)
-	sum := sha256.Sum256(seedData)
-	token := hex.EncodeToString(sum[:])[:16]
+	token := hex.EncodeToString(nonce[:])
 	plan := map[string]any{
 		"schema":                         SidecarProfileSchema,
 		"backend":                        BackendName,
 		"kind":                           "smart-wifi-manager-profile-plan",
-		"dry_run_id":                     "swm-" + token[:12],
+		"dry_run_id":                     "swm-" + token,
 		"created_at":                     time.Now().UTC().Format(time.RFC3339),
 		"mode":                           mode,
 		"confirmation_token":             token,

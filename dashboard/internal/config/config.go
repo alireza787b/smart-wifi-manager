@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -78,11 +80,21 @@ func normalizeProfile(profile Profile, index int) (Profile, error) {
 }
 
 func Load(path string) (Config, error) {
+	cfg, _, err := LoadSnapshot(path)
+	return cfg, err
+}
+
+func LoadSnapshot(path string) (Config, string, error) {
 	payload, err := os.ReadFile(path)
 	if err != nil {
-		return Config{}, err
+		return Config{}, "", err
 	}
+	cfg, err := parseConfig(payload)
+	digest := sha256.Sum256(payload)
+	return cfg, hex.EncodeToString(digest[:]), err
+}
 
+func parseConfig(payload []byte) (Config, error) {
 	cfg := Default()
 	if err := json.Unmarshal(payload, &cfg); err != nil {
 		return Config{}, err
