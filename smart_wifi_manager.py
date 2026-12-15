@@ -9,7 +9,10 @@ files used by the optional web dashboard.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import getpass
+import hashlib
+import ipaddress
 import json
 import logging
 import os
@@ -359,7 +362,8 @@ def current_connection(interface: str | None, logger: logging.Logger) -> dict[st
         return payload
 
     code, stdout, _ = run_command(
-        ["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "ifname", interface],
+        ["nmcli", "-t", "-e", "no", "-f", "IN-USE,SSID,SIGNAL,SECURITY",
+         "dev", "wifi", "list", "ifname", interface, "--rescan", "no"],
         logger,
         timeout=10,
     )
@@ -367,10 +371,11 @@ def current_connection(interface: str | None, logger: logging.Logger) -> dict[st
         return payload
 
     for line in stdout.splitlines():
-        parts = line.split(":", 3)
-        if len(parts) < 4:
+        parts = line.rsplit(":", 2)
+        if len(parts) != 3:
             continue
-        in_use, ssid, signal, _security = parts
+        access_point, signal, _security = parts
+        in_use, _, ssid = access_point.partition(":")
         if in_use == "*":
             payload["ssid"] = ssid
             payload["signal"] = normalize_int(signal, 0, minimum=0)
@@ -396,7 +401,9 @@ def current_connection(interface: str | None, logger: logging.Logger) -> dict[st
     return payload
 
 
-def scan_networks(interface: str | None, logger: logging.Logger) -> tuple[list[dict[str, Any]], list[str]]:
+def scan_networks(
+    interface: str | None, logger: logging.Logger, *, rescan: bool = True,
+) -> tuple[list[dict[str, Any]], list[str]]:
     warnings: list[str] = []
     if not interface:
         warnings.append("No Wi-Fi interface available for scanning")
@@ -406,9 +413,10 @@ def scan_networks(interface: str | None, logger: logging.Logger) -> tuple[list[d
         return [], warnings
 
     code, stdout, stderr = run_command(
-        ["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "ifname", interface, "--rescan", "yes"],
+        ["nmcli", "-t", "-e", "no", "-f", "IN-USE,SSID,SIGNAL,SECURITY",
+         "dev", "wifi", "list", "ifname", interface, "--rescan", "yes" if rescan else "no"],
         logger,
-        timeout=20,
+        timeout=20 if rescan else 4,
     )
     if code != 0:
         warnings.append(f"Failed to scan Wi-Fi networks: {stderr or stdout or 'unknown error'}")
@@ -416,10 +424,11 @@ def scan_networks(interface: str | None, logger: logging.Logger) -> tuple[list[d
 
     networks: list[dict[str, Any]] = []
     for line in stdout.splitlines():
-        parts = line.split(":", 3)
-        if len(parts) < 4:
+        parts = line.rsplit(":", 2)
+        if len(parts) != 3:
             continue
-        in_use, ssid, signal, security = parts
+        access_point, signal, security = parts
+        in_use, _, ssid = access_point.partition(":")
         ssid = ssid.strip()
         if not ssid:
             continue
@@ -582,6 +591,130 @@ def connect_profile(interface: str | None, profile: dict[str, Any], config: dict
     return False, last_message or f"Failed to connect to {ssid}"
 
 
+def checkpoint_call(method: str, signature: str, *args: str) -> list:
+    manager = "org.freedesktop.NetworkManager"
+    result = subprocess.run(
+        ["busctl", "--json=short", "call", manager, "/org/freedesktop/NetworkManager",
+         manager, method, signature, *args],
+        capture_output=True, text=True, timeout=4, check=True,
+    )
+    return json.loads(result.stdout)["data"] if result.stdout else []
+
+
+def gateway_reachable(interface: str, logger: logging.Logger) -> bool:
+    for family in ("IP4", "IP6"):
+        code, address, _ = run_command(
+            ["nmcli", "-e", "no", "-g", f"{family}.GATEWAY", "device", "show", interface], logger, timeout=3,
+        )
+        try:
+            gateway = ipaddress.ip_address(address)
+        except ValueError:
+            continue
+        if code == 0 and not gateway.is_unspecified:
+            code, _, _ = run_command(
+                ["ping", "-n", "-I", interface, "-c", "1", "-W", "2", str(gateway)], logger, timeout=3,
+            )
+            if code == 0:
+                return True
+    return False
+
+
+def wifi_profile_target(previous: dict, candidate: dict, current: dict, networks: list) -> dict | None:
+    if candidate["mode"] != "manage":
+        return None
+    ssid = current["ssid"]
+    new_active = next((p for p in candidate["profiles"] if p["ssid"] == ssid and not p["disabled"]), None)
+    old_active = next((p for p in previous["profiles"] if p["ssid"] == ssid and not p["disabled"]), None)
+    keys = ("connection_name", "password", "password_file")
+    if new_active and any(new_active[key] != (old_active or {}).get(key, "") for key in keys):
+        return new_active
+    return choose_target_profile(candidate, current, networks).profile
+
+
+def reachable_peer(station: tuple[str, int]) -> tuple[str, int] | None:
+    try:
+        with socket.create_connection(station, timeout=2) as connection:
+            return connection.getpeername()[:2]
+    except OSError:
+        return None
+
+
+def wait_for_wifi_link(
+    interface: str, ssid: str, logger: logging.Logger, station: tuple[str, int] | None,
+) -> bool:
+    deadline = time.monotonic() + 7
+    while True:
+        if current_connection(interface, logger)["ssid"] == ssid:
+            reached = reachable_peer(station) if station else gateway_reachable(interface, logger)
+            if reached:
+                return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.25)
+
+
+def apply_reviewed_wifi_config(
+    config_path: Path, revision: str, desired: dict, logger: logging.Logger, station: dict | None = None,
+) -> dict:
+    previous_bytes = config_path.read_bytes()
+    if hashlib.sha256(previous_bytes).hexdigest() != revision:
+        return {"applied": False, "error": "Wi-Fi settings changed. Review again."}
+    previous = normalize_config(json.loads(previous_bytes))
+    candidate = normalize_config(desired)
+    interface, _ = detect_wifi_interface(previous["interface"], logger)
+    new_interface, _ = detect_wifi_interface(candidate["interface"], logger)
+    if interface != new_interface:
+        return {"applied": False, "error": "Change the Wi-Fi interface locally before applying this profile."}
+
+    def save_candidate() -> None:
+        if config_path.read_bytes() != previous_bytes:
+            raise ValueError("config changed during review")
+        write_private_text(config_path, json.dumps(candidate, indent=2, sort_keys=True) + "\n")
+
+    current = current_connection(interface, logger)
+    networks, _ = scan_networks(interface, logger, rescan=False) if interface else ([], [])
+    target = wifi_profile_target(previous, candidate, current, networks)
+    if target is None:
+        save_candidate()
+        return {"applied": True, "link_verified": False}
+
+    peer = reachable_peer((station["host"], station["port"])) if station else None
+    if station and not peer:
+        return {"applied": False, "error": "The station link could not be verified before changing Wi-Fi."}
+    if not interface or (not peer and not gateway_reachable(interface, logger)):
+        return {"applied": False, "error": "The current Wi-Fi gateway cannot be verified."}
+    _, device, _ = run_command(["nmcli", "-g", "GENERAL.DBUS-PATH", "device", "show", interface], logger, timeout=3)
+    if not device.startswith("/org/freedesktop/NetworkManager/Devices/"):
+        return {"applied": False, "error": "Could not protect this Wi-Fi interface."}
+    # Delete trial connections created after the checkpoint on rollback.
+    checkpoint, = checkpoint_call("CheckpointCreate", "aouu", "1", device, "45", "2")
+    saved = False
+    try:
+        trial = {**candidate, "connect_timeout_sec": min(candidate["connect_timeout_sec"], 6)}
+        connected, _ = connect_profile(interface, target, trial, logger)
+        if not connected or not wait_for_wifi_link(interface, target["ssid"], logger, peer):
+            raise ValueError("association or link probe failed")
+        save_candidate()
+        saved = True
+        checkpoint_call("CheckpointDestroy", "o", checkpoint)
+        result = {"applied": True, "link_verified": True}
+        if peer:
+            result["management_verified"] = True
+        return result
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        logger.warning("Wi-Fi profile trial failed (%s). Restoring the previous connection.", type(exc).__name__)
+        try:
+            if saved:
+                write_private_text(config_path, previous_bytes.decode("utf-8"))
+            results, = checkpoint_call("CheckpointRollback", "o", checkpoint)
+            restored = results.get(device) == 0 and wait_for_wifi_link(interface, current["ssid"], logger, peer)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            restored = False
+        if restored:
+            return {"applied": False, "outcome": "rolled_back", "error": "Previous Wi-Fi connection restored."}
+        return {"applied": False, "outcome": "unknown", "error": "Wi-Fi recovery could not be confirmed."}
+
+
 def configure_logger(log_path: Path, verbose: bool = False) -> logging.Logger:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger("smart_wifi_manager")
@@ -613,11 +746,65 @@ def consume_control_file(path: Path) -> bool:
     return True
 
 
+def wait_for_profile_apply(
+    listener: socket.socket | None, seconds: int, config_path: Path, logger: logging.Logger,
+) -> None:
+    if listener is None:
+        time.sleep(seconds)
+        return
+    listener.settimeout(seconds)
+    try:
+        connection, _ = listener.accept()
+    except TimeoutError:
+        return
+    with connection:
+        connection.settimeout(3)
+        try:
+            with connection.makefile("rb") as request:
+                body = request.readline((4 << 20) + 1)
+            if not body.endswith(b"\n") or len(body) > 4 << 20:
+                return
+            payload = json.loads(body)
+            if time.time() > payload["expires_at"]:
+                outcome = {"applied": False, "error": "The Wi-Fi manager is busy. Review again."}
+            else:
+                outcome = apply_reviewed_wifi_config(
+                    config_path, payload["revision"], payload["config"], logger, payload.get("station"),
+                )
+        except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as exc:
+            logger.warning("Wi-Fi profile apply failed (%s).", type(exc).__name__)
+            outcome = {"applied": False, "error": "The Wi-Fi manager could not apply the settings."}
+        try:
+            connection.sendall(json.dumps(outcome).encode("utf-8") + b"\n")
+        except OSError:
+            logger.info("Wi-Fi profile caller disconnected. Apply outcome: %s", outcome.get("outcome", outcome["applied"]))
+
+
 def service_loop(config_path: Path, status_path: Path, state_dir: Path, log_path: Path, once: bool, verbose: bool) -> int:
     logger = configure_logger(log_path, verbose=verbose)
     control_dir = state_dir / DEFAULT_CONTROL_DIR_NAME
     control_dir.mkdir(parents=True, exist_ok=True)
+    if once:
+        return monitor_wifi(config_path, status_path, state_dir, log_path, logger, once=True)
+    socket_path = control_dir / "apply.sock"
+    lock_fd = os.open(control_dir / "apply.lock", os.O_CREAT | os.O_WRONLY, 0o600)
+    with os.fdopen(lock_fd, "w") as lock, socket.socket(socket.AF_UNIX) as listener:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        socket_path.unlink(missing_ok=True)
+        listener.bind(str(socket_path))
+        try:
+            socket_path.chmod(0o600)
+            listener.listen(1)
+            return monitor_wifi(config_path, status_path, state_dir, log_path, logger, listener=listener)
+        finally:
+            socket_path.unlink(missing_ok=True)
 
+
+def monitor_wifi(
+    config_path: Path, status_path: Path, state_dir: Path, log_path: Path,
+    logger: logging.Logger, *, once: bool = False, listener: socket.socket | None = None,
+) -> int:
+    control_dir = state_dir / DEFAULT_CONTROL_DIR_NAME
     last_switch_at = 0.0
     last_switch_reason = ""
     last_switch_target = ""
@@ -642,7 +829,7 @@ def service_loop(config_path: Path, status_path: Path, state_dir: Path, log_path
             )
             if once:
                 return 1
-            time.sleep(5)
+            wait_for_profile_apply(listener, 5, config_path, logger)
             continue
 
         requested_scan = consume_control_file(control_dir / DEFAULT_SCAN_TRIGGER_FILE)
@@ -739,7 +926,7 @@ def service_loop(config_path: Path, status_path: Path, state_dir: Path, log_path
         if once:
             return 0
 
-        time.sleep(config["scan_interval_sec"])
+        wait_for_profile_apply(listener, config["scan_interval_sec"], config_path, logger)
 
 
 def print_json(path: Path, redacted: bool = False) -> int:

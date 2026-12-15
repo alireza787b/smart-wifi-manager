@@ -10,12 +10,21 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/alireza787b/smart-wifi-manager/dashboard/internal/config"
 	"golang.org/x/crypto/bcrypt"
 )
 
 func serveLocal(server *Server, rec *httptest.ResponseRecorder, req *http.Request) {
 	req.RemoteAddr = "127.0.0.1:12345"
 	server.Router().ServeHTTP(rec, req)
+}
+
+func withProfileWorker(options Options) *Server {
+	server := NewServer(options)
+	server.apply = func(_, _ string, candidate config.Config, _ *managementPeer) (map[string]any, error) {
+		return map[string]any{"applied": true}, config.Save(options.ConfigPath, candidate)
+	}
+	return server
 }
 
 func TestMetaIncludesConfiguredPaths(t *testing.T) {
@@ -98,7 +107,7 @@ func TestProfileImportDryRunThenApply(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte(`{"version":1,"mode":"manage","profiles":[{"id":"local","ssid":"LocalEmergency","priority":10}]}`), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
-	server := NewServer(Options{ConfigPath: configPath, ControlDir: controlDir})
+	server := withProfileWorker(Options{ConfigPath: configPath, ControlDir: controlDir})
 	body := []byte(`{"mode":"fleet-merge","dry_run":true,"baseline":{"version":1,"mode":"manage","profiles":[{"id":"fleet","ssid":"Fleet","priority":100}]}}`)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/profiles/import", bytes.NewReader(body))
@@ -152,7 +161,7 @@ func TestProfileApplyAcceptsConfirmationTokenAlias(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte(`{"version":1,"mode":"manage","profiles":[{"id":"local","ssid":"LocalEmergency","priority":10}]}`), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
-	server := NewServer(Options{ConfigPath: configPath, ControlDir: controlDir})
+	server := withProfileWorker(Options{ConfigPath: configPath, ControlDir: controlDir})
 	body := []byte(`{"mode":"fleet-merge","dry_run":true,"baseline":{"version":1,"mode":"manage","profiles":[{"id":"fleet","ssid":"Fleet","priority":100}]}}`)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/profiles/import", bytes.NewReader(body))
@@ -190,7 +199,7 @@ func TestProfileReviewBindsPrivateEditToCurrentFile(t *testing.T) {
 	if err := os.WriteFile(path, initial, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	server := NewServer(Options{ConfigPath: path})
+	server := withProfileWorker(Options{ConfigPath: path})
 	review := func(password string) map[string]string {
 		t.Helper()
 		body := fmt.Sprintf(`{"dry_run":true,"mode":"fleet-merge","baseline":{"profiles":[{"id":"field","ssid":"Field","password":%q}]}}`, password)

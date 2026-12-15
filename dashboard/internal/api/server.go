@@ -31,7 +31,9 @@ type Options struct {
 type Server struct {
 	options Options
 	mu      sync.Mutex
+	writeMu sync.Mutex
 	plans   map[string]profileReview
+	apply   func(string, string, config.Config, *managementPeer) (map[string]any, error)
 }
 
 type profileReview struct {
@@ -56,7 +58,7 @@ var (
 )
 
 func NewServer(options Options) *Server {
-	return &Server{options: options, plans: map[string]profileReview{}}
+	return &Server{options: options, plans: map[string]profileReview{}, apply: applyWithManager}
 }
 
 func (s *Server) Router() http.Handler {
@@ -75,6 +77,7 @@ func (s *Server) Router() http.Handler {
 	mux.HandleFunc("/api/v1/profiles/diff", s.handleProfileDiff)
 	mux.HandleFunc("/api/v1/profiles/import", s.handleProfileImport)
 	mux.HandleFunc("/api/v1/profiles/apply", s.handleProfileApply)
+	mux.HandleFunc("/api/v1/profiles/guarded-apply", s.handleProfileApply)
 	mux.HandleFunc("/api/v1/profiles/promote-reference-draft", s.handleProfilePromoteDraft)
 	return withDashboardAuth(mux)
 }
@@ -94,6 +97,14 @@ func decodeBody(r *http.Request, target any) error {
 		return errors.New("empty request body")
 	}
 	return json.Unmarshal(body, target)
+}
+
+func (s *Server) startConfigWrite(w http.ResponseWriter) bool {
+	if s.writeMu.TryLock() {
+		return true
+	}
+	writeJSON(w, http.StatusConflict, map[string]string{"error": "A Wi-Fi settings change is in progress."})
+	return false
 }
 
 func redactLogLine(line string) string {
@@ -249,8 +260,10 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		if !requireMutationAccess(w, r) {
 			return
 		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
+		if !s.startConfigWrite(w) {
+			return
+		}
+		defer s.writeMu.Unlock()
 		existing, err := config.Load(s.options.ConfigPath)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -289,8 +302,10 @@ func (s *Server) handleConfigImport(w http.ResponseWriter, r *http.Request) {
 	if !requireMutationAccess(w, r) {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if !s.startConfigWrite(w) {
+		return
+	}
+	defer s.writeMu.Unlock()
 	existing, err := config.Load(s.options.ConfigPath)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -474,8 +489,14 @@ func (s *Server) handleProfileImport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, config.RedactedPlan(plan))
 }
 
+type managementPeer struct {
+	Host string `json:"host"`
+	Port int    `json:"port"`
+}
+
 type profileApplyRequest struct {
-	DryRunID     string `json:"dry_run_id"`
+	DryRunID     string          `json:"dry_run_id"`
+	Station      *managementPeer `json:"station,omitempty"`
 	Confirmation struct {
 		Token             string `json:"token"`
 		ConfirmationToken string `json:"confirmation_token"`
@@ -502,14 +523,28 @@ func (s *Server) handleProfileApply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "dry_run_id and acknowledged_risks are required"})
 		return
 	}
+	if req.Station != nil && (!isLoopbackRemote(r.RemoteAddr) ||
+		strings.TrimSpace(req.Station.Host) == "" || req.Station.Port < 1 || req.Station.Port > 65535) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "The management endpoint must come from the local companion."})
+		return
+	}
+	if r.URL.Path == "/api/v1/profiles/guarded-apply" && req.Station == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "The installed station endpoint is required."})
+		return
+	}
+	if !s.startConfigWrite(w) {
+		return
+	}
+	defer s.writeMu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	review, ok := s.plans[req.DryRunID]
 	if !ok || !time.Now().Before(review.expires) {
 		delete(s.plans, req.DryRunID)
+		s.mu.Unlock()
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "dry-run plan not found"})
 		return
 	}
+	s.mu.Unlock()
 	plan := review.plan
 	confirmationToken := req.Confirmation.Token
 	if confirmationToken == "" {
@@ -532,7 +567,9 @@ func (s *Server) handleProfileApply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "dry-run plan missing candidate config"})
 		return
 	}
+	s.mu.Lock()
 	delete(s.plans, req.DryRunID)
+	s.mu.Unlock()
 	_, currentRevision, err := config.LoadSnapshot(s.options.ConfigPath)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -542,18 +579,22 @@ func (s *Server) handleProfileApply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "Wi-Fi settings changed. Review again."})
 		return
 	}
-	if err := config.Save(s.options.ConfigPath, candidate); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	result, err := s.apply(s.options.ControlDir, review.revision, candidate, req.Station)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return
 	}
-	result := map[string]any{
-		"schema":         config.SidecarProfileSchema,
-		"backend":        config.BackendName,
-		"applied":        true,
-		"mode":           plan["mode"],
-		"dry_run_id":     req.DryRunID,
-		"applied_at":     time.Now().UTC().Format(time.RFC3339),
-		"candidate_hash": config.SanitizedHash(candidate),
+	result["schema"] = config.SidecarProfileSchema
+	result["backend"] = config.BackendName
+	result["mode"] = plan["mode"]
+	result["dry_run_id"] = req.DryRunID
+	if result["applied"] == true {
+		result["applied_at"] = time.Now().UTC().Format(time.RFC3339)
+		result["candidate_hash"] = config.SanitizedHash(candidate)
+	} else if result["outcome"] == nil {
+		s.audit("profile-apply", result)
+		writeJSON(w, http.StatusConflict, result)
+		return
 	}
 	s.audit("profile-apply", result)
 	writeJSON(w, http.StatusOK, result)
