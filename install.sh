@@ -415,11 +415,17 @@ build_dashboard_from_source() {
         return 1
     fi
 
+    local source_version build_time
+    source_version="$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION")"
+    source_version="${source_version#v}"
+    build_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     mkdir -p "$INSTALL_DIR/build"
     log_info "Building dashboard from local source..."
     (
         cd "$INSTALL_DIR/dashboard"
-        env CGO_ENABLED=0 go build -o "$DASHBOARD_BINARY_PATH" ./cmd
+        env CGO_ENABLED=0 go build -trimpath \
+            -ldflags "-s -w -X main.Version=v${source_version} -X main.BuildTime=${build_time}" \
+            -o "$DASHBOARD_BINARY_PATH" ./cmd
     ) || return 1
     chmod +x "$DASHBOARD_BINARY_PATH"
     if ! dashboard_binary_can_hash "$DASHBOARD_BINARY_PATH"; then

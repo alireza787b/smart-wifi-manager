@@ -167,6 +167,8 @@ Common endpoints:
 | `/api/logs` | GET | Recent logs |
 | `/api/v1/profiles/summary` | GET | Safe profile summary |
 | `/api/v1/profiles/export` | GET | Safe profile export |
+| `/api/v1/profiles/import` | POST | Review a profile with `dry_run=true` |
+| `/api/v1/profiles/guarded-apply` | POST | Apply a reviewed profile with connection recovery |
 
 Remote API changes require `Authorization: Bearer TOKEN`. Remote browser
 changes use browser login and the dashboard's built-in request protection.
@@ -174,3 +176,24 @@ changes use browser login and the dashboard's built-in request protection.
 The complete fleet profile API remains available under `/api/v1/profiles/*`.
 Use `swm profile --help` and the [CLI reference](CLI-REFERENCE.md) for advanced
 fleet workflows.
+
+
+### Guarded fleet changes (2.3.0)
+
+The local companion supplies its installed station host/port to
+`guarded-apply`; remote clients cannot select that management endpoint.
+A review expires after five minutes, binds to the exact saved config and is
+consumed once. Changed settings require a new review. The dashboard delegates
+the write to the running Wi-Fi manager over its local control socket.
+
+For a live connection change, the manager creates a NetworkManager checkpoint,
+tries the candidate, and verifies both Wi-Fi association and TCP reachability to
+the station before committing. A failed trial restores the previous config and
+connection. The operation continues if the HTTP caller disconnects.
+`applied=true` confirms the change; `outcome=rolled_back` confirms recovery;
+`outcome=unknown` requires checking the current connection before a new review.
+Do not automatically resubmit an unconfirmed apply.
+
+Install the manager and dashboard from the same release. The source-build
+fallback reports the version in the checkout's `VERSION` file, matching the
+prebuilt artifacts and the installed version checker.
