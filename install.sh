@@ -453,6 +453,7 @@ install_core_service() {
 }
 
 install_dashboard_service() {
+    ensure_core_paths || return 1
     ensure_dashboard_binary || return 1
     install_dashboard_auth_env || return 1
 

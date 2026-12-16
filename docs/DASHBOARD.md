@@ -18,6 +18,9 @@ sudo swm dashboard on
 sudo swm dashboard status
 ```
 
+Dashboard-only installation also prepares its config and runtime directories,
+including on a fresh machine. It does not install or start the Wi-Fi manager.
+
 If installation reports **Dashboard update incomplete**, the previous dashboard may still be serving.
 From the same release checkout, retry the dashboard install with the same version and access options:
 
