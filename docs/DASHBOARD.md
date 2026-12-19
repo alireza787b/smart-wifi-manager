@@ -149,12 +149,30 @@ careful when changing the Wi-Fi connection currently used for remote access.
 The normal screen keeps only common actions visible. Open **Advanced settings
 and tools** for:
 
-- manager mode, scan timing, interface, and switching policy;
+- manager mode, scan timing, preferred adapter, and switching policy;
 - system paths and runtime information;
 - config import/export;
 - recent logs.
 
 An exported config hides passwords by default. When you compare a saved network with a public CLI export using `swm profile diff`, the result compares the network settings and the reported password storage method. Matching storage methods cannot confirm that two passwords are identical.
+
+## Use a second adapter
+
+Leave **Preferred adapter** on **Auto** for normal use. To prefer a USB radio,
+plug it in, open **Advanced settings and tools**, choose its USB entry and
+save. The preference stays on this board. A missing or unusable preferred
+radio allows a working alternative, shown as **fallback**. Reconnecting the
+preferred radio makes it eligible again. A disabled entry has no unique
+permanent address or is currently unavailable.
+
+**Managed adapter** identifies the radio being monitored or configured.
+**IPv4 default route** shows the best unambiguous default route in the main table.
+It can show Ethernet or another radio. A VPN or more specific route can take
+traffic elsewhere. Check the actual station path before relying on it.
+
+Profile exports and imports, including replacement, keep adapter selection
+local. See [board setup](BOARD_SETUP.md#multiple-wi-fi-adapters) for routing,
+compatibility and recovery.
 
 ## API endpoints
 
@@ -164,8 +182,8 @@ Common endpoints:
 |---|---:|---|
 | `/api/meta` | GET | Version and paths |
 | `/api/status` | GET | Current manager status |
-| `/api/config` | GET | Config with passwords hidden |
-| `/api/config` | PUT | Save config |
+| `/api/config` | GET | Local config with passwords hidden and an edit `ETag` |
+| `/api/config` | PUT | Save local config. Send `If-Match` with the last edit `ETag` to reject a stale save. |
 | `/api/actions/scan` | POST | Start a scan |
 | `/api/logs` | GET | Recent logs |
 | `/api/v1/profiles/summary` | GET | Safe profile summary |
@@ -197,6 +215,6 @@ connection. The operation continues if the HTTP caller disconnects.
 `outcome=unknown` requires checking the current connection before a new review.
 Do not automatically resubmit an unconfirmed apply.
 
-Install the manager and dashboard from the same release. The source-build
-fallback reports the version in the checkout's `VERSION` file, matching the
-prebuilt artifacts and the installed version checker.
+The installer uses the checkout’s `VERSION` to select the matching dashboard
+release. Its local source build uses the same version. **Refresh** the
+dashboard and review your changes again if another edit saved newer settings.

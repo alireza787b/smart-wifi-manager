@@ -8,7 +8,8 @@ STATUS_PATH="/run/smart-wifi-manager/status.json"
 STATE_DIR="/var/lib/smart-wifi-manager"
 LOG_PATH="/var/log/smart-wifi-manager/smart-wifi-manager.log"
 DASHBOARD_LISTEN="127.0.0.1:9080"
-DASHBOARD_VERSION="latest"
+DASHBOARD_VERSION="$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION")"
+DASHBOARD_VERSION="v${DASHBOARD_VERSION#v}"
 SKIP_DASHBOARD=false
 INSTALL_DASHBOARD_ONLY=false
 DASHBOARD_BINARY_PATH="$INSTALL_DIR/build/smart-wifi-manager-dashboard"
@@ -355,7 +356,7 @@ dashboard_binary_can_hash() {
 }
 
 download_dashboard_binary() {
-    local suffix download_url tmp_file header
+    local suffix download_url tmp_file header actual_version
 
     if ! command -v curl >/dev/null 2>&1; then
         log_warn "curl is not installed. Skipping dashboard release download."
@@ -389,6 +390,15 @@ download_dashboard_binary() {
         rm -f "$tmp_file"
         log_warn "Downloaded dashboard asset cannot hash passwords on this host; falling back to local source build."
         return 1
+    fi
+
+    if [[ "$DASHBOARD_VERSION" != "latest" ]]; then
+        actual_version="$("$tmp_file" --version 2>/dev/null | awk '{print $3}' || true)"
+        if [[ "${actual_version#v}" != "${DASHBOARD_VERSION#v}" ]]; then
+            rm -f "$tmp_file"
+            log_warn "Downloaded dashboard version does not match ${DASHBOARD_VERSION}; falling back to local source build."
+            return 1
+        fi
     fi
 
     mkdir -p "$(dirname "$DASHBOARD_BINARY_PATH")"

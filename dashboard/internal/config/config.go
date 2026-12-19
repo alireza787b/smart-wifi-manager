@@ -155,30 +155,52 @@ func Redacted(cfg Config) Config {
 	return out
 }
 
+var ErrStaleConfig = errors.New("Wi-Fi settings changed. Refresh and review again.")
+
 func Save(path string, cfg Config) error {
+	_, err := SaveIfCurrent(path, cfg, "")
+	return err
+}
+
+func SaveIfCurrent(path string, cfg Config, expectedRevision string) (string, error) {
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
-		return err
+		return "", err
 	}
+	data = append(data, '\n')
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".swm-*")
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
 	if err := tmp.Chmod(0o600); err != nil {
-		return err
+		return "", err
 	}
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		return err
+	if _, err := tmp.Write(data); err != nil {
+		return "", err
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		return "", err
 	}
-	return os.Rename(tmp.Name(), path)
+	if expectedRevision != "" {
+		_, current, err := LoadSnapshot(path)
+		if err != nil {
+			return "", err
+		}
+		if current != expectedRevision {
+			return "", ErrStaleConfig
+		}
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:]), nil
 }
 
 func Merge(existing Config, incoming Config, replace bool) Config {
+	incoming.Interface = existing.Interface // Portable imports never select a board adapter.
 	if replace {
 		return incoming
 	}
@@ -187,9 +209,6 @@ func Merge(existing Config, incoming Config, replace bool) Config {
 	merged.Version = incoming.Version
 	if incoming.Mode != "" {
 		merged.Mode = incoming.Mode
-	}
-	if incoming.Interface != "" || incoming.Interface == "" {
-		merged.Interface = incoming.Interface
 	}
 	if incoming.ScanIntervalSec != 0 {
 		merged.ScanIntervalSec = incoming.ScanIntervalSec

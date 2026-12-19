@@ -569,3 +569,76 @@ func TestStatusPassesThroughFilePayload(t *testing.T) {
 		t.Fatalf("unexpected status payload: %q", got)
 	}
 }
+
+func TestAdapterLocalEditAndPortableImport(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	local := config.Default()
+	local.Interface = "mac:00:11:22:33:44:55"
+	if err := config.Save(path, local); err != nil {
+		t.Fatal(err)
+	}
+	server := withProfileWorker(Options{ConfigPath: path})
+	_, initial, err := config.LoadSnapshot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ method, url, body, want string }{
+		{http.MethodPut, "/api/config", `{"profiles":[{"ssid":"Field"}]}`, local.Interface},
+		{http.MethodPost, "/api/config/import?mode=replace", `{"interface":"wlan0","profiles":[{"id":"shared","ssid":"Shared"}]}`, local.Interface},
+		{http.MethodPost, "/api/config/import?mode=merge", `{"interface":"","profiles":[{"id":"shared","ssid":"Shared"}]}`, local.Interface},
+		{http.MethodPut, "/api/config", `{"interface":"","profiles":[{"id":"shared","ssid":"Shared"}]}`, ""},
+	} {
+		rec := httptest.NewRecorder()
+		serveLocal(server, rec, httptest.NewRequest(tc.method, tc.url, bytes.NewBufferString(tc.body)))
+		got, err := config.Load(path)
+		if rec.Code != 200 || err != nil || got.Interface != tc.want || len(got.Profiles) != 1 {
+			t.Fatalf("unexpected %s result %d %#v %v", tc.url, rec.Code, got, err)
+		}
+	}
+	local.Interface = ""
+	if err := config.Save(path, local); err != nil {
+		t.Fatal(err)
+	}
+	_, now, err := config.LoadSnapshot(path)
+	if err != nil || now == initial {
+		t.Fatal("changing only adapter must change the local file revision")
+	}
+}
+
+func TestLocalConfigConditionalWriteKeepsTheNewerAdapter(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"mode":"manage","profiles":[{"id":"field","ssid":"Field","password":"private-test-key"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer(Options{ConfigPath: path})
+	get := httptest.NewRecorder()
+	serveLocal(server, get, httptest.NewRequest(http.MethodGet, "/api/config", nil))
+	_, rawRevision, err := config.LoadSnapshot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag := get.Header().Get("ETag")
+	if tag == "" || tag == `"`+rawRevision+`"` {
+		t.Fatalf("expected an opaque local edit tag, got %q", tag)
+	}
+	put := func(body, match string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, "/api/config", bytes.NewBufferString(body))
+		req.Header.Set("If-Match", match)
+		rec := httptest.NewRecorder()
+		serveLocal(server, rec, req)
+		return rec
+	}
+	fresh := put(`{"mode":"manage","interface":"mac:02:12:34:56:78:90","profiles":[{"id":"field","ssid":"Field"}]}`, tag)
+	if fresh.Code != http.StatusOK || fresh.Header().Get("ETag") == "" || fresh.Header().Get("ETag") == tag {
+		t.Fatalf("fresh conditional write failed: %d %s", fresh.Code, fresh.Body.String())
+	}
+	stale := put(`{"mode":"manage","interface":"","profiles":[]}`, tag)
+	if stale.Code != http.StatusPreconditionFailed {
+		t.Fatalf("stale config was not refused: %d %s", stale.Code, stale.Body.String())
+	}
+	cfg, err := config.Load(path)
+	if err != nil || cfg.Interface != "mac:02:12:34:56:78:90" || len(cfg.Profiles) != 1 || cfg.Profiles[0].Password != "private-test-key" {
+		t.Fatalf("stale edit changed the saved config: %v", err)
+	}
+}

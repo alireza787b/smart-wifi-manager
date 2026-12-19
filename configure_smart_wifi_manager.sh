@@ -30,7 +30,7 @@ Options:
   --import PATH                  Import a full config bundle (JSON)
   --import-mode MODE             replace|merge (default: merge)
   --mode VALUE                   manage|observe|disabled
-  --interface IFACE              Wi-Fi interface override (blank = auto)
+  --interface IFACE              Local adapter (auto, mac:ADDRESS or fixed name)
   --scan-interval SEC            Scan interval in seconds
   --signal-threshold VALUE       Minimum signal gain before switching
   --cooldown SEC                 Cooldown after a switch
@@ -74,7 +74,7 @@ fi
 
 if [[ "$HEADLESS" != "true" ]]; then
     [[ -z "$MODE_VALUE" ]] && read -r -p "Mode [manage/observe/disabled] (blank keeps current): " MODE_VALUE
-    [[ -z "$INTERFACE_VALUE" ]] && read -r -p "Interface override (blank = auto): " INTERFACE_VALUE
+    [[ -z "$INTERFACE_VALUE" ]] && read -r -p "Local adapter (blank keeps current, auto clears): " INTERFACE_VALUE
     [[ -z "$SCAN_INTERVAL_VALUE" ]] && read -r -p "Scan interval seconds (blank keeps current): " SCAN_INTERVAL_VALUE
     [[ -z "$SIGNAL_THRESHOLD_VALUE" ]] && read -r -p "Signal threshold (blank keeps current): " SIGNAL_THRESHOLD_VALUE
     [[ -z "$COOLDOWN_VALUE" ]] && read -r -p "Cooldown seconds (blank keeps current): " COOLDOWN_VALUE
@@ -109,6 +109,7 @@ with config_path.open(encoding="utf-8") as handle:
 if import_path:
     with open(import_path, encoding="utf-8") as handle:
         incoming = json.load(handle)
+    incoming["interface"] = config.get("interface", "")
     if import_mode == "replace":
         config = incoming
     elif import_mode == "merge":
@@ -128,7 +129,7 @@ if import_path:
 if mode_value:
     config["mode"] = mode_value
 if interface_value != "":
-    config["interface"] = interface_value
+    config["interface"] = "" if interface_value == "auto" else interface_value
 if scan_interval:
     config["scan_interval_sec"] = int(scan_interval)
 if signal_threshold:

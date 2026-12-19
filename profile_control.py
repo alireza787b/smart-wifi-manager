@@ -137,7 +137,7 @@ def canonical_payload(config: dict[str, Any]) -> dict[str, Any]:
     return {
         "version": int(config.get("version") or 1),
         "mode": str(config.get("mode") or "manage"),
-        "interface": str(config.get("interface") or ""),
+        "interface": "",  # Adapter choice belongs to the board.
         "scan_interval_sec": int(config.get("scan_interval_sec") or 0),
         "signal_switch_threshold": int(config.get("signal_switch_threshold") or 0),
         "connect_timeout_sec": int(config.get("connect_timeout_sec") or 0),
@@ -259,11 +259,11 @@ def merge_for_mode(local_config: dict[str, Any], baseline_config: dict[str, Any]
     if mode in {"observe", "local"}:
         return copy.deepcopy(local_config)
     if mode == "fleet-strict":
-        return copy.deepcopy(baseline_config)
+        return {**copy.deepcopy(baseline_config), "interface": local_config.get("interface", "")}
 
     merged = copy.deepcopy(local_config)
     for key, value in baseline_config.items():
-        if key != "profiles":
+        if key not in {"profiles", "interface"}:
             merged[key] = copy.deepcopy(value)
 
     local_by_id = _profiles_by_id(local_config)
@@ -327,6 +327,7 @@ def redacted_plan(plan: dict[str, Any]) -> dict[str, Any]:
     payload = copy.deepcopy(plan)
     if "candidate_config" in payload:
         payload["candidate_config"] = redacted_config(payload["candidate_config"])
+        payload["candidate_config"]["interface"] = ""
     return payload
 
 
@@ -344,6 +345,8 @@ def apply_plan_file(plan_path: Path, config_path: Path, *, confirm: str) -> dict
     candidate = plan.get("candidate_config")
     if not isinstance(candidate, dict):
         raise ValueError("dry-run plan does not contain candidate_config")
+    local = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
+    candidate["interface"] = local.get("interface", "")
     save_config(config_path, candidate)
     return {
         "schema": SCHEMA,
@@ -398,6 +401,7 @@ def validate_bundle(config: dict[str, Any]) -> dict[str, Any]:
 
 def promote_reference_draft(config: dict[str, Any], *, redacted: bool = True) -> dict[str, Any]:
     draft = copy.deepcopy(config)
+    draft["interface"] = ""
     draft.setdefault("version", 1)
     draft["profiles"] = list(draft.get("profiles", []) or [])
     return {

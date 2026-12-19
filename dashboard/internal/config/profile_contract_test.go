@@ -35,3 +35,26 @@ func TestMergePreservesPasswordFileWhenBaselineIsSanitized(t *testing.T) {
 		t.Fatalf("password file was not preserved: %#v", merged.Profiles[0].PasswordFile)
 	}
 }
+
+func TestAdapterIsLocalInBothFleetAndImportModes(t *testing.T) {
+	local, other := Default(), Default()
+	local.Interface, other.Interface = "mac:00:11:22:33:44:55", "wlan0"
+	other.Profiles = []Profile{{ID: "field", SSID: "New"}}
+	for _, mode := range []string{"fleet-merge", "fleet-strict"} {
+		candidate, err := MergeForPolicyMode(local, other, mode)
+		if err != nil || candidate.Interface != local.Interface || len(candidate.Profiles) != 1 {
+			t.Fatalf("%s changed board preference or lost SSIDs: %#v %v", mode, candidate, err)
+		}
+	}
+	for _, replace := range []bool{false, true} {
+		if Merge(local, other, replace).Interface != local.Interface {
+			t.Fatal("import changed local interface")
+		}
+	}
+	if ApplyUpdate(local, other).Interface != other.Interface {
+		t.Fatal("intentional local edit ignored")
+	}
+	if RedactedFleet(local).Interface != "" || SanitizedHash(local) != SanitizedHash(Default()) {
+		t.Fatal("adapter leaked into portable policy")
+	}
+}

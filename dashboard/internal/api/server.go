@@ -1,7 +1,11 @@
 package api
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -29,11 +33,12 @@ type Options struct {
 }
 
 type Server struct {
-	options Options
-	mu      sync.Mutex
-	writeMu sync.Mutex
-	plans   map[string]profileReview
-	apply   func(string, string, config.Config, *managementPeer) (map[string]any, error)
+	options      Options
+	mu           sync.Mutex
+	writeMu      sync.Mutex
+	configTagKey [32]byte
+	plans        map[string]profileReview
+	apply        func(string, string, config.Config, *managementPeer) (map[string]any, error)
 }
 
 type profileReview struct {
@@ -58,7 +63,11 @@ var (
 )
 
 func NewServer(options Options) *Server {
-	return &Server{options: options, plans: map[string]profileReview{}, apply: applyWithManager}
+	server := &Server{options: options, plans: map[string]profileReview{}, apply: applyWithManager}
+	if _, err := rand.Read(server.configTagKey[:]); err != nil {
+		panic(err)
+	}
+	return server
 }
 
 func (s *Server) Router() http.Handler {
@@ -247,14 +256,23 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(payload)
 }
 
+// Keep the full snapshot revision private because the config contains credentials.
+func (s *Server) configTag(revision string) string {
+	tag := hmac.New(sha256.New, s.configTagKey[:])
+	_, _ = tag.Write([]byte(revision))
+	return `"` + hex.EncodeToString(tag.Sum(nil)) + `"`
+}
+
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		cfg, err := config.Load(s.options.ConfigPath)
+		cfg, revision, err := config.LoadSnapshot(s.options.ConfigPath)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("ETag", s.configTag(revision))
 		writeJSON(w, http.StatusOK, config.Redacted(cfg))
 	case http.MethodPut:
 		if !requireMutationAccess(w, r) {
@@ -264,21 +282,32 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer s.writeMu.Unlock()
-		existing, err := config.Load(s.options.ConfigPath)
+		existing, revision, err := config.LoadSnapshot(s.options.ConfigPath)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		var incoming config.Config
+		if match := r.Header.Get("If-Match"); match != "" && match != s.configTag(revision) {
+			writeJSON(w, http.StatusPreconditionFailed, map[string]string{"error": config.ErrStaleConfig.Error()})
+			return
+		}
+		// Editing SSIDs alone must not clear a board-local adapter preference.
+		incoming := config.Config{Interface: existing.Interface}
 		if err := decodeBody(r, &incoming); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 		merged := config.ApplyUpdate(existing, incoming)
-		if err := config.Save(s.options.ConfigPath, merged); err != nil {
+		savedRevision, err := config.SaveIfCurrent(s.options.ConfigPath, merged, revision)
+		if errors.Is(err, config.ErrStaleConfig) {
+			writeJSON(w, http.StatusPreconditionFailed, map[string]string{"error": err.Error()})
+			return
+		}
+		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
+		w.Header().Set("ETag", s.configTag(savedRevision))
 		writeJSON(w, http.StatusOK, config.Redacted(merged))
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)

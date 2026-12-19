@@ -89,7 +89,7 @@ func sanitizedPayload(cfg Config) map[string]any {
 	return map[string]any{
 		"version":                 cfg.Version,
 		"mode":                    cfg.Mode,
-		"interface":               cfg.Interface,
+		"interface":               "", // Keep the portable schema, omit node selection.
 		"scan_interval_sec":       cfg.ScanIntervalSec,
 		"signal_switch_threshold": cfg.SignalSwitchThreshold,
 		"connect_timeout_sec":     cfg.ConnectTimeoutSec,
@@ -107,6 +107,7 @@ func SanitizedHash(cfg Config) string {
 
 func RedactedFleet(cfg Config) Config {
 	out := Redacted(cfg)
+	out.Interface = ""
 	for index := range out.Profiles {
 		out.Profiles[index].PasswordFile = ""
 		out.Profiles[index].ClearInlineSecret = false
@@ -256,7 +257,7 @@ func MergeForPolicyMode(local Config, baseline Config, mode string) (Config, err
 		return local, nil
 	}
 	if normalizedMode == "fleet-strict" {
-		return baseline, nil
+		return Merge(local, baseline, true), nil
 	}
 	return Merge(local, baseline, false), nil
 }

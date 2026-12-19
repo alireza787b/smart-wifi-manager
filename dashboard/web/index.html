@@ -375,7 +375,7 @@
                   <option value="disabled">Paused</option>
                 </select>
               </label>
-              <label>Wi-Fi interface<input id="cfgInterface" placeholder="Leave blank to detect automatically"></label>
+              <label>Preferred adapter<select id="cfgInterface"><option value="">Auto</option></select></label>
               <label>Scan every (seconds)<input id="cfgScanInterval" type="number" min="2"></label>
               <label>Signal improvement needed to switch<input id="cfgThreshold" type="number" min="0"></label>
               <label>Connection timeout (seconds)<input id="cfgConnectTimeout" type="number" min="3"></label>
@@ -403,7 +403,7 @@
               <label>How to import
                 <select id="importMode">
                   <option value="merge">Add to current settings</option>
-                  <option value="replace">Replace all settings</option>
+                  <option value="replace">Replace shared settings</option>
                 </select>
               </label>
               <input type="file" id="importFile" accept=".json,application/json">
@@ -458,7 +458,7 @@
   </div>
 
   <script>
-    const state = { config: null, status: null, meta: null, profileDialog: null };
+    const state = { config: null, configTag: null, status: null, meta: null, profileDialog: null };
 
     function escapeHTML(value) {
       return String(value ?? "").replace(/[&<>"']/g, char => ({
@@ -526,8 +526,11 @@
       const response = await fetch(path, requestOptions);
       if (!response.ok) {
         const text = await response.text();
-        throw new Error(text || response.statusText);
+        let message = text;
+        try { message = JSON.parse(text).error || text; } catch (_) { }
+        throw new Error(message || response.statusText);
       }
+      if (path === "/api/config") state.configTag = response.headers.get("ETag");
       return response.json();
     }
 
@@ -594,7 +597,8 @@
 
       const rows = [
         ["Last updated", status.timestamp || "n/a"],
-        ["Interface", status.interface?.active || status.interface?.requested || "n/a"],
+        ["Managed adapter", (status.interface?.active || "None") + (status.interface?.fallback ? " (fallback)" : "")],
+        ["IPv4 default route", status.interface?.default_ipv4 || "Unknown"],
         ["Wi-Fi", status.current_connection?.ssid || "Not connected"],
         ["Signal", (status.current_connection?.signal ?? 0) + "%"],
         ["Networks found", String(status.scan?.available_count ?? 0)],
@@ -664,7 +668,19 @@
     function renderConfig() {
       const config = state.config || { profiles: [] };
       document.getElementById("cfgMode").value = config.mode || "manage";
-      document.getElementById("cfgInterface").value = config.interface || "";
+      const picker = document.getElementById("cfgInterface");
+      picker.replaceChildren(new Option("Auto", ""));
+      for (const adapter of state.status?.interface?.detected || []) {
+        const label = (adapter.usb ? "USB · " : "") + adapter.name;
+        const option = new Option(label + (adapter.eligible && adapter.selector ? "" : " (unavailable)"), adapter.selector);
+        option.disabled = !adapter.selector || !adapter.eligible;
+        picker.add(option);
+      }
+      if (config.interface && !Array.from(picker.options).some(option => option.value === config.interface)) {
+        const label = config.interface.startsWith("mac:") ? "Saved adapter (unavailable)" : config.interface + " (fixed)";
+        picker.add(new Option(label, config.interface));
+      }
+      picker.value = config.interface || "";
       document.getElementById("cfgScanInterval").value = config.scan_interval_sec ?? 10;
       document.getElementById("cfgThreshold").value = config.signal_switch_threshold ?? 20;
       document.getElementById("cfgConnectTimeout").value = config.connect_timeout_sec ?? 10;
@@ -911,16 +927,16 @@
     }
 
     async function persistConfig(config) {
+      if (!state.configTag) throw new Error("Refresh Wi-Fi settings first.");
       return fetchJSON("/api/config", {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "If-Match": state.configTag },
         body: JSON.stringify(config)
       });
     }
 
     async function saveConfig({ refresh = true } = {}) {
-      state.config = readConfigFromForm();
-      state.config = await persistConfig(state.config);
+      state.config = await persistConfig(readConfigFromForm());
       if (refresh) await refreshAll();
       showNotice("Runtime settings saved.", "good");
     }

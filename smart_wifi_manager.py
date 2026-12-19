@@ -25,12 +25,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
+import wifi_adapters
 from private_files import write_private_text
 from profile_control import (
     apply_plan_file,
@@ -107,7 +109,10 @@ def normalize_mode(value: str | None) -> str:
 
 
 def normalize_interface(value: str | None) -> str:
-    return (value or "").strip()
+    name = (value or "").strip()
+    if name.lower().startswith("mac:"):
+        return "mac:" + name[4:].upper()
+    return name
 
 
 def normalize_int(value: Any, default: int, minimum: int = 0) -> int:
@@ -276,6 +281,7 @@ def run_command(command: list[str], logger: logging.Logger, timeout: int = 15) -
     logger.debug("Executing command: %s", " ".join(shlex.quote(part) for part in safe_command))
     proc = subprocess.run(
         command,
+        env={**os.environ, "LC_ALL": "C"},
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -313,41 +319,35 @@ def network_manager_active(logger: logging.Logger) -> bool | None:
     return None
 
 
+def resolve_adapter(config: dict, logger: logging.Logger, previous: str = "", avoid: str = "") -> dict:
+    def run(command):
+        return run_command(command, logger, timeout=3)
+
+    requested = config["interface"]
+    devices = wifi_adapters.inventory(run) if nmcli_present() else []
+    default = wifi_adapters.ipv4_default(run)
+
+    def known(name):
+        if config["mode"] == "disabled":
+            return False
+        try:
+            networks, _ = scan_networks(name, logger, rescan=False)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return choose_target_profile(config, {}, networks).profile is not None
+
+    selected = wifi_adapters.select(devices, requested, default, previous, avoid, known)
+    return {
+        "requested": requested, "active": selected["name"] if selected else "",
+        "default_ipv4": default, "detected": devices,
+        "fallback": bool(selected and requested.startswith("mac:") and selected["selector"] != requested),
+    }
+
+
 def detect_wifi_interface(requested: str, logger: logging.Logger) -> tuple[str | None, list[str]]:
-    warnings: list[str] = []
-    if not nmcli_present():
-        warnings.append("nmcli is not installed")
-        return None, warnings
-
-    code, stdout, stderr = run_command(
-        ["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"],
-        logger,
-        timeout=10,
-    )
-    if code != 0:
-        warnings.append(f"Failed to query NetworkManager devices: {stderr or stdout or 'unknown error'}")
-        return None, warnings
-
-    wifi_devices: list[str] = []
-    for line in stdout.splitlines():
-        parts = line.split(":", 3)
-        if len(parts) < 2:
-            continue
-        device, dev_type = parts[0], parts[1]
-        if dev_type == "wifi":
-            wifi_devices.append(device)
-
-    if requested:
-        if requested in wifi_devices:
-            return requested, warnings
-        warnings.append(f"Requested Wi-Fi interface {requested!r} not found")
-        return None, warnings
-
-    if not wifi_devices:
-        warnings.append("No Wi-Fi interface detected by NetworkManager")
-        return None, warnings
-
-    return wifi_devices[0], warnings
+    adapter = resolve_adapter({**default_config(), "interface": requested}, logger)
+    name = adapter["active"]
+    return (name, []) if name else (None, ["No eligible Wi-Fi interface"])
 
 
 def current_connection(interface: str | None, logger: logging.Logger) -> dict[str, Any]:
@@ -536,6 +536,61 @@ def mark_managed_connection(
         )
 
 
+def connect_on_adapter(adapter: dict, profile: dict, config: dict, logger: logging.Logger):
+    """Keep simultaneous radios independent, including during a guarded trial."""
+    name = adapter["active"]
+    if len(adapter["detected"]) <= 1 and not adapter["requested"].startswith("mac:"):
+        return connect_profile(name, profile, config, logger)
+    radio = next((d for d in adapter["detected"] if d["name"] == name), None)
+    if not radio or not radio["selector"]:
+        return False, "A unique adapter identity is required for dual Wi-Fi."
+    timeout = config["connect_timeout_sec"]
+
+    def nm(*args):
+        return run_command(["nmcli", *args], logger, timeout=timeout + 2)
+
+    code, rows, _ = nm("-t", "-e", "no", "-f", "UUID,DEVICE,NAME", "connection", "show")
+    if code:
+        return False, "Could not verify Wi-Fi profiles."
+    saved = [line.split(":", 2) for line in rows.splitlines() if line.count(":") >= 2]
+    password = profile_password(profile)
+    if not password and (profile.get("connection_name") or profile.get("security") or not config["allow_open_networks"]):
+        # A pre-provisioned connection may be bound to the other radio.
+        cid = profile.get("connection_name") or profile["ssid"]
+        matches = [(u, dev) for u, dev, label in saved if label == cid]
+        if len(matches) != 1 or matches[0][1] not in {"", "--", name}:
+            return False, "The saved connection is unavailable on this adapter."
+        uid = matches[0][0]
+    else:
+        # A MAC match selects hardware without cloning it. Never migrate an
+        # active connection from a different device, or rewrite its settings.
+        selector = radio["selector"]
+        key = json.dumps([selector, profile["id"], bool(password)])
+        uid = str(uuid.uuid5(uuid.NAMESPACE_URL, "smart-wifi-manager:" + key))
+        label = "swm-" + uid
+        # Prefer this connection to ordinary Wi-Fi (600). Other routes and
+        # profiles retain their own metrics. -1 asks NM for its default.
+        metric = "550" if selector == adapter["requested"] else "-1"
+        settings = [
+            "802-11-wireless.ssid", profile["ssid"], "802-11-wireless.mac-address", selector[4:],
+            "connection.autoconnect", "no", "ipv4.route-metric", metric, "ipv6.route-metric", metric,
+        ]
+        if password:
+            settings += ["802-11-wireless-security.key-mgmt", "wpa-psk", "802-11-wireless-security.psk", password]
+        existing = [(dev, cid) for u, dev, cid in saved if u == uid]
+        if existing:
+            if len(existing) != 1 or existing[0][1] != label or existing[0][0] not in {"", "--", name}:
+                return False, "The adapter profile is already in use."
+            code, _, _ = nm("connection", "modify", "--temporary", "uuid", uid, *settings)
+        else:
+            code, _, _ = nm("connection", "add", "save", "no", "type", "wifi", "ifname", "*",
+                            "con-name", label, "connection.uuid", uid, *settings)
+        if code:
+            return False, "Could not prepare the adapter profile."
+    code, _, _ = nm("--wait", str(timeout), "connection", "up", "uuid", uid, "ifname", name)
+    return (False, "Could not activate this adapter.") if code else (True, "Connected")
+
+
 def connect_profile(interface: str | None, profile: dict[str, Any], config: dict[str, Any], logger: logging.Logger) -> tuple[bool, str]:
     if not interface:
         return False, "No Wi-Fi interface available"
@@ -655,15 +710,14 @@ def wait_for_wifi_link(
 
 def apply_reviewed_wifi_config(
     config_path: Path, revision: str, desired: dict, logger: logging.Logger, station: dict | None = None,
+    managed: str = "",
 ) -> dict:
     previous_bytes = config_path.read_bytes()
     if hashlib.sha256(previous_bytes).hexdigest() != revision:
         return {"applied": False, "error": "Wi-Fi settings changed. Review again."}
     previous = normalize_config(json.loads(previous_bytes))
     candidate = normalize_config(desired)
-    interface, _ = detect_wifi_interface(previous["interface"], logger)
-    new_interface, _ = detect_wifi_interface(candidate["interface"], logger)
-    if interface != new_interface:
+    if previous["interface"] != candidate["interface"]:
         return {"applied": False, "error": "Change the Wi-Fi interface locally before applying this profile."}
 
     def save_candidate() -> None:
@@ -671,6 +725,12 @@ def apply_reviewed_wifi_config(
             raise ValueError("config changed during review")
         write_private_text(config_path, json.dumps(candidate, indent=2, sort_keys=True) + "\n")
 
+    adapter = resolve_adapter(previous, logger, managed)
+    interface = adapter["active"]
+    # A different SSID list can make another radio eligible even without a
+    # preference change. The trial checkpoint protects exactly one device.
+    if (managed and interface != managed) or resolve_adapter(candidate, logger, interface)["active"] != interface:
+        return {"applied": False, "error": "The active adapter changed. Review Wi-Fi locally."}
     current = current_connection(interface, logger)
     networks, _ = scan_networks(interface, logger, rescan=False) if interface else ([], [])
     target = wifi_profile_target(previous, candidate, current, networks)
@@ -691,7 +751,7 @@ def apply_reviewed_wifi_config(
     saved = False
     try:
         trial = {**candidate, "connect_timeout_sec": min(candidate["connect_timeout_sec"], 6)}
-        connected, _ = connect_profile(interface, target, trial, logger)
+        connected, _ = connect_on_adapter(adapter, target, trial, logger)
         if not connected or not wait_for_wifi_link(interface, target["ssid"], logger, peer):
             raise ValueError("association or link probe failed")
         save_candidate()
@@ -747,7 +807,7 @@ def consume_control_file(path: Path) -> bool:
 
 
 def wait_for_profile_apply(
-    listener: socket.socket | None, seconds: int, config_path: Path, logger: logging.Logger,
+    listener: socket.socket | None, seconds: int, config_path: Path, logger: logging.Logger, managed: str = "",
 ) -> None:
     if listener is None:
         time.sleep(seconds)
@@ -769,7 +829,7 @@ def wait_for_profile_apply(
                 outcome = {"applied": False, "error": "The Wi-Fi manager is busy. Review again."}
             else:
                 outcome = apply_reviewed_wifi_config(
-                    config_path, payload["revision"], payload["config"], logger, payload.get("station"),
+                    config_path, payload["revision"], payload["config"], logger, payload.get("station"), managed,
                 )
         except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as exc:
             logger.warning("Wi-Fi profile apply failed (%s).", type(exc).__name__)
@@ -805,6 +865,9 @@ def monitor_wifi(
     logger: logging.Logger, *, once: bool = False, listener: socket.socket | None = None,
 ) -> int:
     control_dir = state_dir / DEFAULT_CONTROL_DIR_NAME
+    previous_adapter = ""
+    failed_adapter = ""
+    retry_at = 0.0
     last_switch_at = 0.0
     last_switch_reason = ""
     last_switch_target = ""
@@ -835,8 +898,11 @@ def monitor_wifi(
         requested_scan = consume_control_file(control_dir / DEFAULT_SCAN_TRIGGER_FILE)
         consume_control_file(control_dir / DEFAULT_RELOAD_TRIGGER_FILE)
 
-        interface, interface_warnings = detect_wifi_interface(config["interface"], logger)
-        warnings.extend(interface_warnings)
+        avoid = failed_adapter if time.monotonic() < retry_at else ""
+        adapter = resolve_adapter(config, logger, previous_adapter, avoid)
+        interface = adapter["active"]
+        if not interface:
+            warnings.append("No eligible Wi-Fi interface")
         current = current_connection(interface, logger)
 
         available_networks: list[dict[str, Any]] = []
@@ -851,9 +917,12 @@ def monitor_wifi(
 
         if config["mode"] == "manage" and selected.profile is not None:
             now = time.time()
-            if requested_scan or (now - last_switch_at) >= config["cooldown_sec"]:
+            if requested_scan or interface != previous_adapter or (now - last_switch_at) >= config["cooldown_sec"]:
                 switch_attempted = True
-                ok, message = connect_profile(interface, selected.profile, config, logger)
+                try:
+                    ok, message = connect_on_adapter(adapter, selected.profile, config, logger)
+                except (OSError, subprocess.SubprocessError):
+                    ok, message = False, "Wi-Fi activation did not complete."
                 switch_result = message
                 if ok:
                     last_switch_at = now
@@ -863,9 +932,23 @@ def monitor_wifi(
                     current = current_connection(interface, logger)
                 else:
                     warnings.append(message)
+                    failed_adapter = interface
+                    retry_at = time.monotonic() + config["cooldown_sec"]
+                    alternate = resolve_adapter(config, logger, previous_adapter, interface)
+                    if alternate["active"] != interface:
+                        adapter = alternate
+                        interface = adapter["active"]
+                        current = current_connection(interface, logger)
+                        available_networks, _ = scan_networks(interface, logger, rescan=False)
+                def query(command):
+                    return run_command(command, logger, timeout=3)
+
+                adapter["detected"] = wifi_adapters.inventory(query)
+                adapter["default_ipv4"] = wifi_adapters.ipv4_default(query)
             else:
                 switch_result = "cooldown-active"
 
+        previous_adapter = interface
         status_payload = {
             "version": VERSION,
             "timestamp": utc_now(),
@@ -884,10 +967,7 @@ def monitor_wifi(
                 "nmcli_present": nmcli_present(),
                 "network_manager_active": network_manager_active(logger),
             },
-            "interface": {
-                "requested": config["interface"],
-                "active": interface or "",
-            },
+            "interface": adapter,
             "current_connection": current,
             "selection": {
                 "reason": selected.reason,
@@ -926,7 +1006,7 @@ def monitor_wifi(
         if once:
             return 0
 
-        wait_for_profile_apply(listener, config["scan_interval_sec"], config_path, logger)
+        wait_for_profile_apply(listener, config["scan_interval_sec"], config_path, logger, interface)
 
 
 def print_json(path: Path, redacted: bool = False) -> int:
@@ -1422,6 +1502,7 @@ def profile_list_command(args: argparse.Namespace) -> int:
 
 def profile_export_command(args: argparse.Namespace) -> int:
     config = load_config(Path(args.config))
+    config["interface"] = ""
     payload = config if args.include_secrets else redacted_config(config)
     return _print_payload(payload)
 
