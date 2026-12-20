@@ -3,6 +3,9 @@
 The dashboard shows the current connection, nearby Wi-Fi networks, and saved
 networks. It uses the same config as the terminal commands.
 
+The connection's signal is a dash when Wi-Fi is disconnected. **Unknown**
+means the dashboard has no signal reading. A reported 0% remains visible.
+
 ## Open the dashboard locally
 
 The default address is:

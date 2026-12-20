@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.1
+
+- The dashboard shows a dash for disconnected Wi-Fi and **Unknown** for a
+  missing signal reading. A measured 0% remains visible.
+
 ## 2.4.0
 
 - **Preferred adapter** adds a node-local Wi-Fi choice with Auto and detected adapters. A preferred adapter follows its hardware identity if Linux renames it. The manager can use an available backup when the preferred adapter is missing or cannot connect.

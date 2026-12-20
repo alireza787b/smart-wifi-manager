@@ -585,6 +585,9 @@
       const warnings = status.warnings || [];
       const mode = status.service?.mode || "unknown";
       const connected = Boolean(status.current_connection?.connected);
+      const signal = status.current_connection?.signal;
+      let signalLabel = Number.isFinite(signal) ? `${signal}%` : "Unknown";
+      if (status.current_connection?.connected === false) signalLabel = "—";
       const nmcliPresent = status.system?.nmcli_present;
       const networkManagerActive = status.system?.network_manager_active;
 
@@ -600,7 +603,7 @@
         ["Managed adapter", (status.interface?.active || "None") + (status.interface?.fallback ? " (fallback)" : "")],
         ["IPv4 default route", status.interface?.default_ipv4 || "Unknown"],
         ["Wi-Fi", status.current_connection?.ssid || "Not connected"],
-        ["Signal", (status.current_connection?.signal ?? 0) + "%"],
+        ["Signal", signalLabel],
         ["Networks found", String(status.scan?.available_count ?? 0)],
       ];
       if (warnings.length) rows.push(["Warnings", warnings.join(" | ")]);
