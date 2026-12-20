@@ -242,7 +242,7 @@ func Merge(existing Config, incoming Config, replace bool) Config {
 		}
 		byID[incomingProfile.ID] = incomingProfile
 	}
-	merged.Profiles = merged.Profiles[:0]
+	merged.Profiles = make([]Profile, 0, len(byID))
 	for _, profile := range byID {
 		merged.Profiles = append(merged.Profiles, profile)
 	}

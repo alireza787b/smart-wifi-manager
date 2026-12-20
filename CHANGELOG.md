@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.2
+
+- Fleet merge previews now report changes to existing profiles, including
+  priority edits, before the operator confirms the plan.
+
 ## 2.4.1
 
 - The dashboard shows a dash for disconnected Wi-Fi and **Unknown** for a

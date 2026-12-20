@@ -186,8 +186,9 @@ The installer keeps the saved Wi-Fi configuration readable and writable only by 
 A public export can be compared on another installation. The comparison uses the reported password storage method (stored, external file or missing). The export carries no usable password.
 
 
-An import is always dry-run first. Apply the saved plan with the confirmation
-token printed by the dry run:
+An import is always dry-run first. In `fleet-merge`, review the additions,
+changes to existing profiles, and local profiles the plan preserves. Apply the
+saved plan with the confirmation token printed by the dry run:
 
 ```bash
 sudo swm profile apply \

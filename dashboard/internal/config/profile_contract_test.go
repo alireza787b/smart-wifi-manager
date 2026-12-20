@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestProfileDiffFleetMergeOutdatedWithBaselineChangesAndLocalExtra(t *testing.T) {
 	local := Default()
@@ -33,6 +36,41 @@ func TestMergePreservesPasswordFileWhenBaselineIsSanitized(t *testing.T) {
 	}
 	if merged.Profiles[0].PasswordFile != "/run/secrets/field.pass" {
 		t.Fatalf("password file was not preserved: %#v", merged.Profiles[0].PasswordFile)
+	}
+}
+
+func TestFleetMergeDryRunReportsUpdateAndPreservesLocalProfiles(t *testing.T) {
+	local, baseline := Default(), Default()
+	local.Profiles = []Profile{
+		{ID: "shared", SSID: "Shared", Priority: 100},
+		{ID: "local", SSID: "Local", Priority: 10, PasswordFile: "/run/secrets/local.pass"},
+	}
+	baseline.Profiles = []Profile{{ID: "shared", SSID: "Shared", Priority: 80}}
+	originalLocal := append([]Profile(nil), local.Profiles...)
+	originalBaseline := append([]Profile(nil), baseline.Profiles...)
+	localHash := SanitizedHash(local)
+
+	plan, err := DryRunPlan(local, baseline, "fleet-merge", true)
+	if err != nil {
+		t.Fatalf("DryRunPlan: %v", err)
+	}
+	diff := plan["diff"].(map[string]any)
+	changes := diff["changes"].(map[string]any)
+	if got := changes["update_from_baseline"]; !reflect.DeepEqual(got, []string{"shared"}) {
+		t.Errorf("expected one existing profile update, got %#v", got)
+	}
+	if got := changes["preserve_local"]; !reflect.DeepEqual(got, []string{"local"}) {
+		t.Errorf("expected local profile preservation, got %#v", got)
+	}
+	if diff["local_hash"] != localHash || !reflect.DeepEqual(local.Profiles, originalLocal) ||
+		!reflect.DeepEqual(baseline.Profiles, originalBaseline) {
+		t.Error("dry run changed the original profiles or reported the wrong local hash")
+	}
+	candidate := plan["candidate_config"].(Config)
+	want := append([]Profile(nil), originalLocal...)
+	want[0].Priority = 80
+	if !reflect.DeepEqual(candidate.Profiles, want) {
+		t.Errorf("candidate did not keep the local extra and password-file binding: %#v", candidate.Profiles)
 	}
 }
 
